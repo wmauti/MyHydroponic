@@ -276,10 +276,14 @@ def update_config(fields: dict) -> dict:
             _ec_loop.reset()
             _ph_loop.lockout_until_ts = None
             _ec_loop.lockout_until_ts = None
+        # NB: la config è già applicata in memoria sopra. Se la scrittura su
+        # disco fallisce ri-solleviamo: il chiamante (on_pid_config) deve
+        # segnalarlo alla UI invece di mentire con "ok".
         try:
             _save_unlocked()
         except (PermissionError, OSError) as e:
             print(f"[PID] persist fail: {e}")
+            raise
         return copy.deepcopy(_cfg)
 
 

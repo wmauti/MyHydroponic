@@ -262,6 +262,16 @@ def on_system_status():
 
 ui.expose_api("GET", "/api/system_status", on_system_status)
 
+# Risposta standard quando una modifica è applicata in memoria ma la scrittura
+# su disco è fallita (es. config/ non scrivibile). Evita il falso "ok" → la UI
+# mostra un errore esplicito e l'utente sa che al riavvio andrà persa.
+def _persist_error(e, path=None):
+    where = f" ({path})" if path else " (config/ non scrivibile)"
+    return {"status": "error",
+            "message": (f"Applicato in memoria ma NON salvato su disco{where}: "
+                        f"{e}. Andrà perso al riavvio.")}
+
+
 # API per aggiornamento configurazione da UI
 def on_update_config(ph_min: str = "", ph_max: str = "", ec_min: str = "", ec_max: str = "",
                      sensor_interval: str = "",
@@ -374,9 +384,7 @@ def on_update_config(ph_min: str = "", ph_max: str = "", ec_min: str = "", ec_ma
             config_manager.save_config(CFG, CONFIG_PATH)
         except (PermissionError, OSError) as e:
             print(f"[CONFIG] persist fail: {e}")
-            return {"status": "error",
-                    "message": (f"Applicato in memoria ma NON salvato su disco "
-                                f"({CONFIG_PATH}): {e}. Andrà perso al riavvio.")}
+            return _persist_error(e, CONFIG_PATH)
         return {"status": "ok"}
     except (ValueError, TypeError) as e:
         return {"status": "error", "message": str(e)}
@@ -824,7 +832,10 @@ def on_liquids_config(bottle_id: str, request=None,
             "notes":            notes,
         }
         fields = {k: v for k, v in raw.items() if v != ""}
-    updated = liquids_manager.update_bottle(bottle_id, fields)
+    try:
+        updated = liquids_manager.update_bottle(bottle_id, fields)
+    except (PermissionError, OSError) as e:
+        return _persist_error(e, LIQUIDS_CONFIG_PATH)
     if updated is None:
         return {"status": "error", "message": "update fallito"}
     return {"status": "ok", "bottle": updated}
@@ -847,7 +858,10 @@ def on_liquids_refill_v2(bottle_id: str, request=None):
                 fields = body
     except Exception:  # noqa: BLE001
         fields = {}
-    updated = liquids_manager.record_refill(bottle_id, fields)
+    try:
+        updated = liquids_manager.record_refill(bottle_id, fields)
+    except (PermissionError, OSError) as e:
+        return _persist_error(e, LIQUIDS_CONFIG_PATH)
     if updated is None:
         return {"status": "error", "message": "refill fallito"}
     # Notifica UI in realtime
@@ -920,7 +934,10 @@ def on_liquids_pump_calibrate(pump: str, duration: str, measured_ml: str):
     """
     if pump not in {"ph_down", "nutrients"}:
         return {"status": "error", "message": f"pump '{pump}' non valida"}
-    result = liquids_manager.record_pump_calibration(pump, duration, measured_ml)
+    try:
+        result = liquids_manager.record_pump_calibration(pump, duration, measured_ml)
+    except (PermissionError, OSError) as e:
+        return _persist_error(e, LIQUIDS_CONFIG_PATH)
     if result is None:
         return {"status": "error", "message": "calibrazione fallita (parametri invalidi)"}
     try:
@@ -937,7 +954,10 @@ def on_liquids_tank(volume_l: str = "", calibrated_l: str = ""):
         c = float(calibrated_l) if calibrated_l else None
     except ValueError:
         return {"status": "error", "message": "valori non numerici"}
-    result = liquids_manager.update_tank_volume(v, c)
+    try:
+        result = liquids_manager.update_tank_volume(v, c)
+    except (PermissionError, OSError) as e:
+        return _persist_error(e, LIQUIDS_CONFIG_PATH)
     return {"status": "ok", "tank": result}
 
 
@@ -1124,6 +1144,9 @@ def on_pid_config(request=None,
 
     try:
         new_cfg = pid_controller.update_config(fields)
+    except (PermissionError, OSError) as e:
+        # Config PID applicata in memoria ma non scritta su pid_config.json
+        return _persist_error(e, PID_CONFIG_PATH)
     except Exception as e:  # noqa: BLE001
         return {"status": "error", "message": f"pid update fail: {e}"}
     # Notifica UI lo stato aggiornato
