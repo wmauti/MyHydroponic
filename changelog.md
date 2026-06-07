@@ -1,0 +1,108 @@
+# Changelog
+
+## [0.8.2] — 2026-05-31 — Stati FSM disallineati nella UI
+
+### Header / barra pompe / pannello dosing mostravano stati diversi (bug)
+
+- Sintomo: header **IDLE**, barra pompe **Irrigazione** attiva e pannello dosing **MIXING** nello stesso istante.
+- Causa: i tre indicatori derivavano da canali socket separati (`state_changed`, `pump_status`) senza alcuna riconciliazione periodica. La **barra pompe non veniva mai riconciliata** (solo socket); l'header solo ogni 60s e solo sul tab System. Un evento socket perso (reconnect, blip) lasciava un indicatore congelato su uno stato vecchio.
+- Fix (`assets/app.js`):
+  - Nuova `reconcileSystemState()`: ogni **7s su tutte le tab** ri-allinea header FSM, barra pompe, pulsanti azione e timer dall'**unica fonte autorevole** `/api/system_status` (stessa `state` e `pump_status` del backend).
+  - `loadSystemStatus()` ora riconcilia anche la **barra pompe** (`updatePumpStatus(data.pumps)`).
+  - **Risync al reconnect** del socket: gli eventi emessi mentre il client era offline non vengono ritrasmessi.
+  - Fetch FSM history limitata al tab System (refresh leggero altrove).
+
+### "INTERVAL MEDIO: NaN min" (bug)
+
+- `updateDosaggiKPI()` sottraeva timestamp direttamente: con timestamp ISO-8601 (InfluxDB reale, vs interi ms del simulatore) la sottrazione di stringhe dava `NaN`. Ora i ts sono normalizzati a ms con `Date.getTime()` e l'output ripiega su `--` se non calcolabile.
+
+## [0.8.1] — 2026-05-31 — Fix pagina Dosing
+
+### Paginazione "infinita" (bug)
+
+- `renderPagination()` (`assets/app.js`) generava **un bottone per ogni pagina**: con uno storico ampio di cicli di dosaggio (es. 500 cicli → 50 pagine) la barra esplodeva in decine/centinaia di bottoni, appesantendo e rallentando la pagina. Ora mostra una **finestra** (prima, ultima, corrente ±1) con ellissi → max ~5 bottoni numerati. Vale per le tabelle Dosing, Refill e FSM.
+- Aggiunto guard su `container` null e su `totalPages` non finito.
+- CSS: `.pagination` ora `flex-wrap: wrap`; nuovo stile `.page-ellipsis`.
+
+### Auto-refresh tabella Dosing — pagina preservata
+
+- `loadDosaggiTab()` forzava `dosingPage = 0`/`refillPage = 0` ad ogni refresh (60s), riportando l'utente in cima. Ora la pagina corrente viene **preservata** (con clamp al massimo valido).
+
+### Livello liquidi non tracciato dal vivo (bug)
+
+- L'handler socket `liquids_update` ricaricava i livelli bottiglie **solo se la tab Dosing era attiva**: durante il dosaggio automatico, guardando un'altra tab, il livello non si aggiornava più. Ora si aggiorna sempre (se le card esistono).
+
+### Pulsanti dose "che non rispondono" — feedback
+
+- I pulsanti dose manuale sono disabilitati per sicurezza fuori da IDLE / con sensori fuori range; l'unico segnale era il `title` (tooltip). Aggiunto messaggio **sempre visibile** sotto i pulsanti che spiega il motivo (stato FSM, cooldown, livello acqua). Nuovo elemento `#dose-gate-hint` + stile `.dose-gate-hint`.
+
+## [0.8.0] — 2026-05-21 16:48:37 CEST
+
+### System Tab — Riorganizzazione layout
+
+- **Status strip** rinominata e riordinata: label in inglese (State, In state for, Next irrigation, Uptime, Sensor interval, Connection), griglia 6 colonne fisse (`repeat(6, 1fr)` + gap 12px).
+- **Config grid** passata da 3 a 2 colonne con `align-items: stretch` per altezza uniforme delle card:
+  - Colonna 1: soglie pH/EC + intervallo sensore
+  - Colonna 2: tempi ciclo (Irrigation, Mixing, Dosing, Recirculation)
+- **Irrigation schedule** e **Data export** abbassati allo stesso livello delle card config (rimossa classe `.settings-section-wide`), usano `.settings-section` standard con `border-left` accent e `min-height: 260px`.
+|- **FSM history** spostata dalla tab Dosaggi alla tab System come card separata con stesso stile delle altre sezioni.
+|- **FSM history** inserita dentro la griglia di configurazione (`grid-column: 1 / -1`) per occupare l'intera larghezza (doppia colonna), direttamente sotto le quattro card config.
+
+### FSM History — Tabella allargata
+
+- Rimosso wrapper `.table-scroll` → tabella `.fsm-table` full-width fluida (`width: 100%`, `min-width: 600px`), allineata alla struttura della tabella Dosing cycles.
+- Aggiunta classe `.fsm-table` con stile dedicato: padding `10px 14px`, font Roboto Mono, header maiuscolo con `letter-spacing`, badge stato dimensionati.
+- Header "Duration (min)" → "Duration".
+
+### Internazionalizzazione (Italiano → Inglese)
+
+- Tutti i label della System tab tradotti in inglese coerente (State, In state for, Next irrigation, Uptime, Sensor interval, Connection, Save, Schedule, Export, FSM history).
+- FSM names già in inglese, nessuna mappa di traduzione aggiuntiva.
+
+### `alert()` → `showToast()`
+
+- `alert('Export fallito: …')` → `showToast('…', true)` (~riga 1342).
+- `alert('Error reset PID: …')` → `showToast('…', true)` (~riga 1802).
+- Verificato: zero `alert()` residui in `app.js`.
+
+### Connection Badge
+
+- `style="color:#2ecc71"` inline rimosso, sostituito con classe `.sysinfo-conn` + variabile CSS semantica.
+
+### Save Schedule Button
+
+- `style="margin-top:12px"` inline rimosso, gestito da `.settings-section .btn-save { margin-top: 12px; }` in CSS.
+
+### Bug Fix Sintassi
+
+- **`buildDosaggiHTML()` (riga ~454)**: template literal chiuso da `}` invece di `` `} `` — causava `SyntaxError` bloccante. Fix: aggiunto `` ` `` prima della `}`.
+- **`buildSettingsHTML()` (riga ~1123)**: template literal non chiuso, blocchi Export e FSM history fuori dal `div.settings-grid`. Fix: backtick ripristinato, blocchi rientrati nella griglia.
+
+---
+
+### assets/app.js — Modifiche riepilogative
+| Cosa | Dove |
+|---|---|
+| Fix template literal `buildDosaggiHTML` | riga ~454 |
+| Fix template literal `buildSettingsHTML` | riga ~1123 |
+| Riorganizzazione `buildSettingsHTML` | riga ~1049+ |
+| FSM history in `loadSystemStatus` | riga ~1202+ |
+| `alert` → `showToast` | riga ~1342, ~1802 |
+| Connection badge classe CSS | riga ~1058 |
+| Save schedule inline rimosso | riga ~1090 |
+
+### assets/style.css — Modifiche riepilogative
+| Selettore | Cosa |
+|---|---|
+| `.sysinfo-grid` | 6 colonne fisse, gap 12px |
+| `.settings-grid` | `align-items: stretch` |
+| `.settings-section` | flexbox, `min-height: 260px`, `border-left` accent |
+| `.settings-section-wide` | Rimossa regola e classe |
+| `.settings-section .btn-save` | `margin-top: 12px` |
+| `.hour-chip` | Rimosso `transform: scale(1.1)` hover |
+| `.hour-chip.hour-done` | Colori → `var(--state-neutral)` |
+| `.cfg-toast-error` | `#e74c3c` → `var(--state-danger)` |
+| `.export-actions` | Bottone stilizzato accent |
+| `.settings-history-header` | `border-bottom` aggiunto |
+| `.fsm-table` | Nuovo blocco: `width: 100%`, `min-width: 600px`, padding, font, badge |
+| Responsive `@media (max-width: 768px)` | `.settings-grid` → 1 colonna |

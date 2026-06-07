@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: Copyright (C) ARDUINO SRL (http://www.arduino.cc)
  * SPDX-License-Identifier: MPL-2.0
  *
- * MyHydroponic — Dark/Light Glassmorphism Theme
+ * MyHydroponic dashboard theme: instrument-grade, dark/light, quiet motion.
  */
 
 @import url('fonts/fonts.css');
@@ -14,22 +14,23 @@
 :root, [data-theme="light"] {
     --bg-body: #DAE3E3;
     --bg-card: #ECF1F1;
-    --bg-card-glass: rgba(236, 241, 241, 0.85);
-    --bg-header: #ffffff;
+    --bg-card-glass: #EFF3F3;
+    --bg-header: #F4F7F7;
     --bg-tabs: #ECF1F1;
-    --bg-tab-active: #ffffff;
-    --bg-input: #ffffff;
-    --bg-kpi: #ffffff;
-    --bg-spinner: rgba(236, 241, 241, 0.8);
+    --bg-tab-active: #F8FAFA;
+    --bg-input: #F8FAFA;
+    --bg-kpi: #F2F5F5;
+    --bg-spinner: #ECF1F1;
     --text-primary: #2C353A;
     --text-secondary: #5f6b72;
-    --text-muted: #7f8c8d;
+    --text-muted: #5b6a72;
+    --text-on-color: #FAFCFC;
     --border-card: #C9D2D2;
     --border-tab: #C9D2D2;
-    --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.06);
-    --shadow-glass: 0 4px 20px rgba(0, 0, 0, 0.05);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.06);
+    --shadow-glass: 0 1px 2px rgba(0, 0, 0, 0.05);
     --accent: #008184;
-    --accent-glow: rgba(0, 129, 132, 0.15);
+    --accent-glow: rgba(0, 129, 132, 0.12);
     --btn-stop: #e74c3c;
     --btn-irrig: #3498db;
     --btn-recirc: #2ecc71;
@@ -37,34 +38,57 @@
     --table-stripe: rgba(0, 0, 0, 0.03);
     --table-hover: rgba(0, 0, 0, 0.06);
     --nodata-bg: #ECF1F1;
+
+    /* Semantic state tokens (Restrained four-token system).
+       Mirrored in app.js FSM_STATE_TOKENS — keep in sync. */
+    --state-neutral:    #2c8056;
+    --state-neutral-bg: rgba(44, 128, 86, 0.10);
+    --state-accent:    #007a9e;
+    --state-accent-bg: rgba(0, 122, 158, 0.10);
+    --state-warn:    #b8741a;
+    --state-warn-bg: rgba(184, 116, 26, 0.10);
+    --state-danger:    #b03a2e;
+    --state-danger-bg: rgba(176, 58, 46, 0.12);
 }
 
 [data-theme="dark"] {
     --bg-body: #0f1923;
-    --bg-card: rgba(255, 255, 255, 0.04);
-    --bg-card-glass: rgba(255, 255, 255, 0.06);
-    --bg-header: rgba(255, 255, 255, 0.04);
-    --bg-tabs: rgba(255, 255, 255, 0.04);
-    --bg-tab-active: rgba(255, 255, 255, 0.12);
-    --bg-input: rgba(255, 255, 255, 0.08);
-    --bg-kpi: rgba(255, 255, 255, 0.05);
-    --bg-spinner: rgba(15, 25, 35, 0.7);
+    --bg-card: #172331;
+    --bg-card-glass: #1A2735;
+    --bg-header: #172331;
+    --bg-tabs: #172331;
+    --bg-tab-active: #212D3C;
+    --bg-input: #1D2937;
+    --bg-kpi: #172331;
+    --bg-spinner: #0f1923;
     --text-primary: #e0e6ed;
     --text-secondary: #8899a6;
-    --text-muted: #5c6d7e;
-    --border-card: rgba(255, 255, 255, 0.08);
-    --border-tab: rgba(255, 255, 255, 0.08);
-    --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.3);
-    --shadow-glass: 0 4px 30px rgba(0, 0, 0, 0.2);
+    --text-muted: #6c7d8e;
+    --text-on-color: #F4F8F8;
+    --border-card: #243246;
+    --border-tab: #243246;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-glass: 0 1px 2px rgba(0, 0, 0, 0.2);
     --accent: #00b8bb;
-    --accent-glow: rgba(0, 184, 187, 0.15);
+    --accent-glow: rgba(0, 184, 187, 0.12);
     --btn-stop: #e74c3c;
     --btn-irrig: #3498db;
     --btn-recirc: #2ecc71;
     --btn-refill: #1abc9c;
     --table-stripe: rgba(255, 255, 255, 0.02);
     --table-hover: rgba(255, 255, 255, 0.05);
-    --nodata-bg: rgba(15, 25, 35, 0.5);
+    --nodata-bg: #0f1923;
+
+    /* Semantic state tokens (dark variants, brighter for contrast).
+       Mirrored in app.js FSM_STATE_TOKENS — keep in sync. */
+    --state-neutral:    #4cbb83;
+    --state-neutral-bg: rgba(76, 187, 131, 0.14);
+    --state-accent:    #41b1cd;
+    --state-accent-bg: rgba(65, 177, 205, 0.14);
+    --state-warn:    #e0a233;
+    --state-warn-bg: rgba(224, 162, 51, 0.14);
+    --state-danger:    #e7553d;
+    --state-danger-bg: rgba(231, 85, 61, 0.16);
 }
 
 /* ================================================================
@@ -86,7 +110,7 @@ body {
 }
 
 [data-theme="dark"] body {
-    background: linear-gradient(145deg, #0a1018 0%, #0f1923 40%, #162233 100%);
+    background: var(--bg-body);
     min-height: 100vh;
 }
 
@@ -99,81 +123,89 @@ body {
  *  HEADER
  * ================================================================ */
 
+/* Header reads center-first: FSM state is the centerpiece;
+   brand sits in the corner where the eye lands last. */
 .header {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
     width: 100%;
-    margin-bottom: 20px;
+    margin-bottom: 24px;
     gap: 16px;
-    flex-wrap: wrap;
 }
 
 .header-left {
     display: flex;
-    align-items: baseline;
-    gap: 16px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    justify-self: start;
+}
+
+.header-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    justify-self: center;
+    min-width: 220px;
 }
 
 .header-right {
     display: flex;
     align-items: center;
     gap: 12px;
+    justify-self: end;
+    flex-wrap: wrap;
 }
 
-.arduino-text {
-    color: var(--accent);
-    font-family: "Roboto Mono", monospace;
-    font-size: 22px;
-    font-weight: 700;
-    line-height: 1.4;
-    margin: 0;
-    letter-spacing: 1.5px;
+.brand-mark {
+    color: var(--text-secondary);
+    font-family: 'Open Sans', sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: 0;
 }
 
 .server-clock {
     font-family: "Roboto Mono", monospace;
-    font-size: 14px;
-    color: var(--text-secondary);
-    letter-spacing: 1px;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.4px;
 }
 
 .arduino-logo {
-    height: 24px;
+    height: 18px;
     width: auto;
+    opacity: 0.7;
 }
 
-/* ================================================================
- *  CONTROL PANEL
- * ================================================================ */
-
-.control-panel {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    background: var(--bg-card-glass);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    padding: 8px 16px;
-    border-radius: 10px;
-    border: 1px solid var(--border-card);
-    box-shadow: var(--shadow-glass);
-    transition: background-color 0.35s ease, border-color 0.35s ease;
-}
-
-.status-box {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+/* ── State timer + progress bar ───────────────────────────────── */
+.state-timer {
     font-family: 'Roboto Mono', monospace;
-}
-
-.status-label {
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 600;
     color: var(--text-muted);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 1px;
+    min-width: 48px;
+    letter-spacing: 0.5px;
+    font-variant-numeric: tabular-nums;
+    transition: color 0.2s;
+}
+.state-timer.urgent { color: var(--state-danger); }  /* <10s rimasti */
+.state-progress-wrap {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--border-card);
+    overflow: hidden;
+    width: 220px;
+}
+.state-progress-bar {
+    height: 100%;
+    width: 0%;
+    border-radius: 2px;
+    transition: width 1s linear, background-color 0.2s;
 }
 
 .status-value {
@@ -184,17 +216,41 @@ body {
     border-radius: 6px;
     background: var(--bg-input);
     font-family: 'Roboto Mono', monospace;
-    transition: background-color 0.3s, color 0.3s;
+    transition: background-color 0.2s, color 0.2s;
 }
 
-.status-value.IDLE          { color: #2ecc71; background: rgba(46, 204, 113, 0.12); }
-.status-value.IRRIGATING    { color: #3498db; background: rgba(52, 152, 219, 0.12); }
-.status-value.DRAINING      { color: #f39c12; background: rgba(243, 156, 18, 0.12); }
-.status-value.RECIRCULATING { color: #9b59b6; background: rgba(155, 89, 182, 0.12); }
-.status-value.REFILLING     { color: #1abc9c; background: rgba(26, 188, 156, 0.12); }
-.status-value.DOSING        { color: #e67e22; background: rgba(230, 126, 34, 0.12); }
-.status-value.MIXING        { color: #f39c12; background: rgba(243, 156, 18, 0.12); }
-.status-value.ERROR         { color: #fff; background: #e74c3c; }
+/* Header centerpiece — the operator's 2-second "is the system OK?" answer. */
+.status-value-lg {
+    font-size: 30px;
+    font-weight: 700;
+    line-height: 1.05;
+    padding: 6px 18px;
+    border-radius: 8px;
+    letter-spacing: 0.5px;
+}
+.status-value-lg::before { font-size: 0.85em; }
+
+/* Semantic state tokens carry the OK/active/warn/danger meaning;
+   the state name carries which specific phase. Glyph prefix adds
+   shape distinction so status isn't communicated by color alone. */
+.status-value.IDLE          { color: var(--state-neutral); background: var(--state-neutral-bg); }
+.status-value.IRRIGATING    { color: var(--state-accent);  background: var(--state-accent-bg);  }
+.status-value.RECIRCULATING { color: var(--state-accent);  background: var(--state-accent-bg);  }
+.status-value.REFILLING     { color: var(--state-accent);  background: var(--state-accent-bg);  }
+.status-value.DOSING        { color: var(--state-accent);  background: var(--state-accent-bg);  }
+.status-value.MIXING        { color: var(--state-accent);  background: var(--state-accent-bg);  }
+.status-value.DRAINING      { color: var(--state-warn);    background: var(--state-warn-bg);    }
+.status-value.ERROR         { color: var(--text-on-color); background: var(--state-danger);     }
+
+.status-value::before { margin-right: 4px; font-weight: 400; }
+.status-value.IDLE::before          { content: "⏸"; }
+.status-value.IRRIGATING::before    { content: "▶"; }
+.status-value.RECIRCULATING::before { content: "↻"; }
+.status-value.REFILLING::before     { content: "↑"; }
+.status-value.DOSING::before        { content: "●"; }
+.status-value.MIXING::before        { content: "≈"; }
+.status-value.DRAINING::before      { content: "⚠"; }
+.status-value.ERROR::before         { content: "✖"; }
 
 .actions {
     display: flex;
@@ -213,12 +269,41 @@ body {
     font-size: 11px;
     font-weight: 700;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     outline: none;
     letter-spacing: 0.5px;
 }
 
 .btn:active { transform: translateY(1px); }
+
+/* Keyboard focus indication: visible without spraying focus rings
+   on every mouse click. Matches the accent token across themes. */
+.btn:focus-visible,
+.tab:focus-visible,
+.btn-page:focus-visible,
+.btn-range:focus-visible,
+.btn-aggr:focus-visible,
+.btn-dose:focus-visible,
+.hour-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* Tabular-numerics utility: apply to any element rendering a
+   changing numeric value so digits keep column-alignment as they
+   tick. Pairs with Roboto Mono for full instrument feel. */
+.num,
+.kpi-value,
+.kpi-range,
+.dose-sensor-value,
+.dose-duration-value,
+.liquids-info-v,
+.liquids-level-pct,
+.liquids-level-ml,
+.sysinfo-value,
+.data-table td {
+    font-variant-numeric: tabular-nums;
+}
 .btn-action { color: white; }
 .btn-irrig  { background-color: var(--btn-irrig); }
 .btn-irrig:hover  { background-color: #2980b9; }
@@ -228,6 +313,37 @@ body {
 .btn-refill:hover { background-color: #16a085; }
 .btn-stop   { background-color: var(--btn-stop); }
 .btn-stop:hover   { background-color: #c0392b; }
+
+/* Stato "sistema occupato": pulsanti di avvio disabilitati durante ciclo attivo.
+   pointer-events: none previene il click anche senza JS disabled. */
+.btn-action:disabled,
+.btn-action.btn-busy {
+    opacity: 0.38;
+    cursor: not-allowed;
+    pointer-events: none;
+    filter: grayscale(40%);
+    transform: none !important;
+}
+
+/* Enhanced STOP ALL button styles */
+.btn-stop-heavy {
+    background-color: var(--btn-stop);
+    border: 2px solid var(--btn-stop);
+    font-size: 12px;
+    padding: 10px 16px;
+}
+
+.btn-stop-heavy:hover {
+    background-color: #c0392b;
+    border-color: #943126;
+}
+
+/* Active state for STOP ALL (when held) */
+.btn-stop-heavy:active {
+    background-color: #943126;
+    border-color: #64221a;
+    transform: translateY(2px);
+}
 
 .btn-theme {
     background: var(--bg-input);
@@ -246,7 +362,6 @@ body {
     background: var(--bg-card-glass);
     color: var(--accent);
     border: 1px solid var(--border-card);
-    backdrop-filter: blur(8px);
     font-size: 11px;
     padding: 6px 12px;
 }
@@ -289,7 +404,7 @@ body {
 }
 
 .pump-indicator.active {
-    color: #fff;
+    color: var(--text-on-color);
     background: rgba(46, 204, 113, 0.2);
     border-color: #2ecc71;
 }
@@ -305,13 +420,7 @@ body {
 
 .pump-indicator.active .pump-led {
     background: #2ecc71;
-    box-shadow: 0 0 6px #2ecc71, 0 0 12px rgba(46, 204, 113, 0.4);
-    animation: pump-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes pump-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
+    box-shadow: 0 0 4px rgba(46, 204, 113, 0.8);
 }
 
 .pump-info {
@@ -340,8 +449,6 @@ body {
     flex: 1;
     min-width: 150px;
     background: var(--bg-kpi);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border-card);
     border-top: 3px solid var(--accent);
     border-radius: 10px;
@@ -406,19 +513,25 @@ body {
 .kpi-ok  { color: #2ecc71 !important; }
 .kpi-low { color: #e74c3c !important; }
 
-/* KPI alert state — out of range */
+/* KPI alert state: out of range */
 .kpi-card.kpi-alert {
-    border-top-color: #e74c3c !important;
-    animation: kpi-alert-flash 2s ease-in-out infinite;
+    border-color: #e74c3c !important;
+    box-shadow: inset 0 0 0 1px #e74c3c;
+    position: relative;
+}
+
+.kpi-card.kpi-alert::before {
+    content: "⚠";
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    font-size: 13px;
+    color: #e74c3c;
+    line-height: 1;
 }
 
 .kpi-card.kpi-alert .kpi-value {
     color: #e74c3c !important;
-}
-
-@keyframes kpi-alert-flash {
-    0%, 100% { box-shadow: var(--shadow-glass); }
-    50% { box-shadow: 0 0 12px rgba(231, 76, 60, 0.3); }
 }
 
 /* ================================================================
@@ -479,15 +592,11 @@ body {
     flex-shrink: 0;
     border-radius: 50%;
     background: #e74c3c;
+    box-shadow: 0 0 4px rgba(231, 76, 60, 0.5);
 }
 
 #live-circle.flash {
-    animation: flash-circle 1s infinite alternate;
-}
-
-@keyframes flash-circle {
-    from { opacity: 1; }
-    to   { opacity: 0.2; }
+    background: #e74c3c;
 }
 
 .tab-content {
@@ -520,8 +629,6 @@ body {
     gap: 12px;
     border-radius: 12px;
     background: var(--bg-card-glass);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border-card);
     box-shadow: var(--shadow-glass);
     position: relative;
@@ -610,8 +717,6 @@ body {
     align-items: center;
     justify-content: center;
     background: var(--bg-spinner);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
     z-index: 5;
     border-radius: 12px;
 }
@@ -699,9 +804,10 @@ body {
     letter-spacing: 0.5px;
 }
 
-.badge-ok   { background: rgba(46, 204, 113, 0.15); color: #2ecc71; }
-.badge-warn { background: rgba(243, 156, 18, 0.15); color: #f39c12; }
-.badge-err  { background: rgba(231, 76, 60, 0.15);  color: #e74c3c; }
+.badge-ok     { background: var(--state-neutral-bg); color: var(--state-neutral); }
+.badge-warn   { background: var(--state-warn-bg);    color: var(--state-warn);    }
+.badge-err    { background: var(--state-danger-bg);  color: var(--state-danger);  }
+.badge-manual { background: var(--accent-glow);      color: var(--accent); margin-left: 4px; }
 
 .state-badge {
     display: inline-block;
@@ -709,16 +815,50 @@ body {
     border-radius: 4px;
     font-size: 10px;
     font-weight: 700;
-    color: #fff;
     letter-spacing: 0.5px;
+    color: var(--text-secondary);
+    background: var(--bg-input);
 }
+
+/* State-badge variants reuse the semantic state tokens so the same
+   meaning carries the same color/shape across header chips, history
+   tables, and any future status surface. */
+.state-badge.state-IDLE,
+.state-badge.state-DRAINING,
+.state-badge.state-IRRIGATING,
+.state-badge.state-RECIRCULATING,
+.state-badge.state-REFILLING,
+.state-badge.state-DOSING,
+.state-badge.state-MIXING,
+.state-badge.state-ERROR { font-weight: 700; }
+
+.state-badge.state-IDLE          { color: var(--state-neutral); background: var(--state-neutral-bg); }
+.state-badge.state-IRRIGATING,
+.state-badge.state-RECIRCULATING,
+.state-badge.state-REFILLING,
+.state-badge.state-DOSING,
+.state-badge.state-MIXING        { color: var(--state-accent);  background: var(--state-accent-bg);  }
+.state-badge.state-DRAINING      { color: var(--state-warn);    background: var(--state-warn-bg);    }
+.state-badge.state-ERROR         { color: var(--text-on-color); background: var(--state-danger);     }
+
+.state-badge.refill-ph_down      { color: var(--state-warn);    background: var(--state-warn-bg);    }
+.state-badge.refill-nutrients    { color: var(--state-neutral); background: var(--state-neutral-bg); }
 
 /* Pagination */
 .pagination {
     display: flex;
     gap: 4px;
     justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
     margin-top: 10px;
+}
+
+.page-ellipsis {
+    color: var(--text-secondary);
+    padding: 0 2px;
+    font-size: 11px;
+    user-select: none;
 }
 
 .btn-page {
@@ -832,6 +972,52 @@ body {
     flex-wrap: wrap;
 }
 
+.refill-buttons {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 0;
+}
+
+.export-range-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 10px;
+}
+.export-label {
+    color: var(--text-muted);
+    min-width: 90px;
+    font-size: 13px;
+}
+.btn-range, .btn-aggr {
+    background: transparent;
+    border: 1px solid var(--border-card);
+    color: var(--text-primary);
+    padding: 6px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    font-family: inherit;
+    transition: background 0.15s, border-color 0.15s;
+}
+.btn-range:hover, .btn-aggr:hover {
+    background: var(--accent-glow);
+    border-color: var(--accent);
+}
+.btn-range.active, .btn-aggr.active {
+    background: var(--accent);
+    color: var(--text-on-color);
+    border-color: var(--accent);
+}
+.export-hint {
+    color: var(--text-muted);
+    font-size: 11px;
+    margin-top: 6px;
+    margin-bottom: 0;
+}
+
 .btn-dose {
     display: flex;
     align-items: center;
@@ -843,7 +1029,7 @@ body {
     font-size: 12px;
     font-weight: 700;
     cursor: pointer;
-    color: #fff;
+    color: var(--text-on-color);
     letter-spacing: 0.5px;
     transition: all 0.2s ease;
     outline: none;
@@ -876,12 +1062,7 @@ body {
 }
 
 .btn-dose.dosing-active {
-    animation: dose-pulse 0.8s ease-in-out infinite;
-}
-
-@keyframes dose-pulse {
-    0%, 100% { opacity: 1; box-shadow: none; }
-    50% { opacity: 0.7; box-shadow: 0 0 16px rgba(255, 255, 255, 0.3); }
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.5);
 }
 
 .dose-btn-icon {
@@ -889,6 +1070,17 @@ body {
 }
 
 /* Feedback bar */
+.dose-gate-hint {
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-family: 'Roboto Mono', monospace;
+    color: var(--text-secondary);
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+}
+
 .dose-feedback {
     margin-top: 12px;
     padding: 10px 14px;
@@ -918,23 +1110,501 @@ body {
 }
 
 /* ================================================================
+ *  LIQUIDI SECTION (Fase 1)
+ * ================================================================ */
+
+.liquids-section .graph-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.liquids-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+.liquids-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 16px;
+    margin-top: 12px;
+}
+
+.liquids-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-card);
+    border-radius: 10px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.liquids-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+}
+
+.liquids-card-title {
+    font-weight: 600;
+    font-size: 15px;
+    color: var(--text-primary);
+}
+
+.liquids-card-pump {
+    font-family: 'Roboto Mono', monospace;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.liquids-card-product {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-style: italic;
+}
+
+.liquids-level-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.liquids-level-bar {
+    height: 14px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    border-radius: 8px;
+    overflow: hidden;
+    position: relative;
+}
+
+.liquids-level-fill {
+    height: 100%;
+    transition: width 0.4s ease, background 0.3s ease;
+    border-radius: 7px 0 0 7px;
+}
+
+.liquids-bar-ok       { background: linear-gradient(90deg, #2ecc71, #27ae60); }
+.liquids-bar-warn     { background: linear-gradient(90deg, #f1c40f, #e67e22); }
+.liquids-bar-critical { background: linear-gradient(90deg, #e74c3c, #c0392b); }
+
+.liquids-level-text {
+    display: flex;
+    justify-content: space-between;
+    font-family: 'Roboto Mono', monospace;
+    font-size: 12px;
+}
+
+.liquids-level-pct {
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.liquids-level-ml {
+    color: var(--text-muted);
+}
+
+.liquids-info-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+}
+
+.liquids-info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.liquids-info-k {
+    color: var(--text-secondary);
+}
+
+.liquids-info-v {
+    color: var(--text-primary);
+    font-family: 'Roboto Mono', monospace;
+    text-align: right;
+}
+
+.badge-theo { background: rgba(0, 188, 212, 0.18); color: #00bcd4; border: 1px solid rgba(0, 188, 212, 0.3); }
+.badge-meas { background: rgba(46, 204, 113, 0.18); color: #2ecc71; border: 1px solid rgba(46, 204, 113, 0.3); }
+.badge-emp  { background: rgba(241, 196, 15, 0.18); color: #f39c12; border: 1px solid rgba(241, 196, 15, 0.3); }
+
+.liquids-info-v .badge {
+    margin-left: 6px;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+}
+
+.liquids-config {
+    margin-top: 4px;
+    border-top: 1px dashed var(--border-card);
+    padding-top: 8px;
+}
+
+.liquids-config summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.liquids-config-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.liquids-config-grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.liquids-config-grid input,
+.liquids-config-grid select {
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--text-primary);
+    font-family: 'Roboto Mono', monospace;
+}
+
+.liquids-config-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+
+.liquids-tests {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border-card);
+}
+
+.liquids-tests-label {
+    color: var(--text-secondary);
+    margin-right: 4px;
+}
+
+.liquids-btn-test {
+    padding: 4px 10px;
+    font-size: 11px;
+    border-radius: 6px;
+}
+
+.liquids-btn-sm {
+    padding: 6px 12px;
+    font-size: 12px;
+    border-radius: 6px;
+}
+
+.liquids-test-status {
+    font-size: 11px;
+    width: 100%;
+    margin-top: 4px;
+    color: var(--text-muted);
+}
+
+.liquids-test-status.pending { color: #f39c12; }
+.liquids-test-status.ok      { color: #2ecc71; }
+.liquids-test-status.err     { color: #e74c3c; }
+
+.liquids-calib {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.liquids-calib input {
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    border-radius: 6px;
+    padding: 6px 8px;
+    width: 90px;
+    font-family: 'Roboto Mono', monospace;
+    font-size: 12px;
+    color: var(--text-primary);
+}
+
+.liquids-tank-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border-card);
+    font-size: 12px;
+}
+
+.liquids-tank-label {
+    color: var(--text-secondary);
+}
+
+.liquids-input-sm {
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    border-radius: 6px;
+    padding: 6px 8px;
+    width: 90px;
+    font-family: 'Roboto Mono', monospace;
+    font-size: 12px;
+    color: var(--text-primary);
+}
+
+.liquids-tank-hint {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.liquids-empty {
+    text-align: center;
+    color: var(--text-muted);
+    padding: 16px;
+    font-size: 12px;
+}
+
+/* ================================================================
+ *  PID SECTION (Fase 2)
+ * ================================================================ */
+
+.pid-section .graph-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.pid-header-status {
+    display: flex;
+    gap: 6px;
+}
+
+.pid-master-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 0 6px 0;
+    border-bottom: 1px solid var(--border-card);
+}
+
+.pid-master-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.pid-master-toggle input[type="checkbox"] {
+    transform: scale(1.1);
+    cursor: pointer;
+}
+
+.pid-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 16px;
+    margin-top: 12px;
+}
+
+.pid-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-card);
+    border-radius: 10px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.pid-card-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid var(--border-card);
+    padding-bottom: 8px;
+}
+
+.pid-card-title {
+    font-weight: 600;
+    font-size: 14px;
+}
+
+.pid-card-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 14px;
+    font-size: 12px;
+}
+
+.pid-info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--text-muted);
+}
+
+.pid-info-row b {
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.pid-params {
+    border-top: 1px dashed var(--border-card);
+    padding-top: 8px;
+}
+
+.pid-params summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.pid-params-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 6px 10px;
+    margin: 8px 0;
+}
+
+.pid-params-grid label {
+    display: flex;
+    flex-direction: column;
+    font-size: 11px;
+    color: var(--text-muted);
+    gap: 2px;
+}
+
+.pid-params-grid input {
+    background: var(--bg-input, rgba(255,255,255,0.05));
+    border: 1px solid var(--border-card);
+    border-radius: 4px;
+    padding: 4px 6px;
+    color: inherit;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.pid-effective {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+/* ================================================================
+ *  CONSUMPTION SECTION (Fase 2)
+ * ================================================================ */
+
+.consumption-alerts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 6px 0 12px 0;
+}
+
+.consumption-alert {
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 13px;
+    border: 1px solid transparent;
+    animation: alertFadeIn 0.25s ease-out;
+}
+
+@keyframes alertFadeIn {
+    from { opacity: 0; transform: translateY(-3px); }
+    to   { opacity: 1; transform: none; }
+}
+
+.consumption-alert-warn {
+    background: rgba(255, 200, 60, 0.12);
+    border-color: rgba(255, 200, 60, 0.35);
+    color: #f1c40f;
+}
+
+.consumption-alert-err {
+    background: rgba(231, 76, 60, 0.14);
+    border-color: rgba(231, 76, 60, 0.40);
+    color: #e74c3c;
+}
+
+.consumption-charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 16px;
+}
+
+.consumption-chart-wrap {
+    background: var(--bg-card);
+    border: 1px solid var(--border-card);
+    border-radius: 10px;
+    padding: 10px 12px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 280px;
+}
+
+.consumption-chart-wrap canvas {
+    flex: 1;
+    min-height: 0;
+}
+
+.consumption-chart-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+/* ================================================================
  *  SETTINGS TAB
  * ================================================================ */
 
 .settings-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(2, 1fr);
     gap: 16px;
     width: 100%;
+    align-items: stretch;
+    margin-top: 16px;
 }
 
 .settings-section {
     background: var(--bg-card-glass);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border-card);
     border-radius: 12px;
-    padding: 16px;
+    padding: 14px 16px;
+    border-left: 3px solid var(--accent);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 260px;
 }
 
 .settings-section h3 {
@@ -983,7 +1653,7 @@ body {
 
 .btn-save {
     background: var(--accent);
-    color: #fff;
+    color: var(--text-on-color);
     border: none;
     border-radius: 6px;
     padding: 8px 20px;
@@ -1007,8 +1677,8 @@ body {
 /* System info grid */
 .sysinfo-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 12px;
     width: 100%;
 }
 
@@ -1020,6 +1690,7 @@ body {
     background: var(--bg-card-glass);
     border: 1px solid var(--border-card);
     border-radius: 8px;
+    box-shadow: var(--shadow-glass);
 }
 
 .sysinfo-label {
@@ -1036,6 +1707,7 @@ body {
     color: var(--text-primary);
     font-family: 'Roboto Mono', monospace;
 }
+.sysinfo-conn { color: var(--state-neutral); font-weight: 700; }
 
 /* Schedule hours visualization */
 .schedule-hours {
@@ -1060,16 +1732,28 @@ body {
     border: 1px solid var(--border-card);
 }
 
+.hour-chip {
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.hour-chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
 .hour-chip.hour-active {
     background: var(--accent-glow);
     color: var(--accent);
     border-color: var(--accent);
 }
+.hour-chip.hour-active:hover {
+    background: rgba(0,188,212,0.25);
+}
 
 .hour-chip.hour-done {
     background: rgba(46, 204, 113, 0.15);
-    color: #2ecc71;
-    border-color: #2ecc71;
+    color: var(--state-neutral);
+    border-color: var(--state-neutral);
 }
 
 /* ================================================================
@@ -1093,14 +1777,21 @@ body {
 
 @media (max-width: 1200px) {
     .header {
-        flex-direction: column;
-        align-items: center;
+        grid-template-columns: 1fr;
         gap: 12px;
     }
-    .control-panel {
-        width: 100%;
+    .header-left,
+    .header-state,
+    .header-right {
+        justify-self: center;
+    }
+    .header-left {
+        flex-direction: row;
+        align-items: baseline;
+        gap: 10px;
+    }
+    .header-right {
         justify-content: center;
-        flex-wrap: wrap;
     }
 }
 
@@ -1128,13 +1819,15 @@ body {
 
 @media (max-width: 768px) {
     body { padding: 10px; }
-    .arduino-text { font-size: 16px; }
-    .arduino-logo { height: 18px; }
+    .brand-mark { font-size: 12px; }
+    .arduino-logo { height: 16px; }
+    .status-value-lg { font-size: 24px; padding: 5px 14px; }
+    .state-progress-wrap { width: 180px; }
     .tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; }
     .tab { padding: 8px 12px; font-size: 11px; min-height: 36px; }
     .kpi-value { font-size: 20px; }
     .actions { flex-wrap: wrap; gap: 6px; }
-    .btn { padding: 8px 12px; font-size: 10px; min-height: 36px; }
+    .btn { padding: 8px 12px; font-size: 11px; min-height: 36px; }
     .pump-bar { gap: 6px; }
     .pump-indicator { padding: 4px 8px; font-size: 10px; }
     .pump-info { margin-left: 0; }
@@ -1150,14 +1843,166 @@ body {
 @media (max-width: 480px) {
     body { padding: 8px; }
     .header-left { gap: 8px; }
-    .arduino-text { font-size: 14px; letter-spacing: 0.5px; }
-    .server-clock { font-size: 12px; }
-    .control-panel { padding: 6px 10px; gap: 12px; }
-    .status-label { font-size: 10px; }
+    .brand-mark { font-size: 11px; }
+    .server-clock { font-size: 11px; }
+    .status-value-lg { font-size: 20px; padding: 4px 12px; }
+    .state-progress-wrap { width: 140px; }
     .status-value { font-size: 12px; padding: 3px 8px; }
     .kpi-card { min-width: 100px; padding: 10px 12px; }
     .kpi-label { font-size: 10px; }
     .kpi-value { font-size: 18px; }
-    .pump-indicator { font-size: 9px; padding: 3px 6px; }
+    .pump-indicator { font-size: 10px; padding: 3px 6px; }
     .sysinfo-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* ── Settings section helpers ─────────────────────────────────── */
+.settings-section .btn-save { margin-top: 12px; }
+
+/* Export row: filters + button inline */
+.settings-export-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.export-actions {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-card);
+}
+
+.export-actions .btn-save {
+    background: var(--accent);
+    color: var(--text-on-color);
+    border: none;
+    border-radius: 6px;
+    padding: 8px 20px;
+    font-family: 'Open Sans', sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: opacity 0.2s;
+    letter-spacing: 0.5px;
+}
+.export-actions .btn-save:hover { opacity: 0.85; }
+
+.export-actions .export-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+/* FSM history section — full width inside the config grid */
+.settings-history-section {
+    grid-column: 1 / -1;
+    margin-top: 24px;
+    background: var(--bg-card-glass);
+    border: 1px solid var(--border-card);
+    border-radius: 12px;
+    border-left: 3px solid var(--accent);
+    padding: 16px;
+}
+
+.settings-history-header {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-card);
+}
+
+.settings-history-title {
+    font-family: 'Roboto Mono', monospace;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+
+.settings-history-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: 'Roboto Mono', monospace;
+}
+
+.setting-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin: 0 0 6px;
+}
+
+/* ── Toast notifica salvataggio ────────────────────────────────── */
+.cfg-toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--state-neutral);
+    color: var(--text-on-color);
+    font-family: 'Roboto Mono', monospace;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 10px 24px;
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+    z-index: 9999;
+}
+.cfg-toast.cfg-toast-error { background: var(--state-danger); }
+
+/* FSM table — wide, relaxed */
+.fsm-table {
+    width: 100%;
+    min-width: 600px;
+    border-collapse: collapse;
+}
+.fsm-table th,
+.fsm-table td {
+    padding: 10px 14px;
+    text-align: left;
+    font-size: 13px;
+    font-family: 'Roboto Mono', monospace;
+}
+.fsm-table th {
+    color: var(--text-muted);
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.8px;
+    border-bottom: 1px solid var(--border-card);
+}
+.fsm-table td {
+    border-bottom: 1px solid var(--border-card);
+    color: var(--text-primary);
+}
+.fsm-table tbody tr:last-child td {
+    border-bottom: none;
+}
+.fsm-table .state-badge {
+    font-size: 12px;
+    padding: 3px 10px;
+}
+
+/* ================================================================
+ *  PREFERS-REDUCED-MOTION
+ *  Honor user-requested reduced motion. State-change transitions
+ *  collapse to near-instant; loading spinner pauses.
+ * ================================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }

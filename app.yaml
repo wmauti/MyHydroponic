@@ -1,5 +1,5 @@
 name: IDROPONICA
-description: A simple data logger that gets temperature and humidity from the board via Modulino Thermo and stores them in a database.
+description: Controller automatico per sistemi idroponici su Arduino UNO Q.
 ports: []
 bricks:
 - arduino:dbstorage_tsstore: {}

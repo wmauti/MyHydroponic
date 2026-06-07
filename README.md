@@ -19,7 +19,7 @@
 
 ---
 
-**MYHydroponic** unisce il controllo hardware real-time del microcontrollore Cortex-M33 dell'Arduino UNO Q con la logica applicativa Python che gira sul processore Linux integrato.
+**MYHydroponic** unisce il controllo hardware real-time del microcontrollore **STM32U585** (Cortex-M33 @ 160 MHz, 2 MB Flash, 786 kB SRAM, core Arduino su Zephyr) con la logica applicativa Python che gira sul MPU **Qualcomm Dragonwing™ QRB2210** (Debian Linux, 4× Cortex-A53). Comunicazione via **Arduino Bridge** (RPC).
 
 Tutto è automatizzato: **irrigazione schedulata**, **dosaggio pH/EC**, **rabbocco**, **ricircolo** e **monitoraggio sensori**. I dati vengono registrati su un database time-series e visualizzati su una dashboard web real-time.
 
@@ -51,7 +51,7 @@ Tutto è automatizzato: **irrigazione schedulata**, **dosaggio pH/EC**, **rabboc
 | `DOSING` | Attivazione pompa pH-down o nutrienti (10 s) |
 | `MIXING` | Ricircolo post-dosaggio per omogeneizzare (5 min) |
 | `RECIRCULATING` | Ricircolo orario (2 min) |
-| `ERROR` | Stato di blocco (es. timeout rabbocco) |
+| `ERROR` | Blocco (es. timeout rabbocco). Auto-recovery se livello OK stabile per 5 min, oppure reset manuale via API. |
 
 ### Sensori
 
@@ -60,7 +60,12 @@ Tutto è automatizzato: **irrigazione schedulata**, **dosaggio pH/EC**, **rabboc
 | Temperatura (NTC 10k) | `A2` | Filtro esponenziale α=0.1, media mobile 20 campioni, ADC 14 bit |
 | pH | `A0` | Tensione in mV → libreria `DFRobot_PH` con compensazione temperatura |
 | EC | `A1` | Tensione 0–1.5 V → 0–1.5 mS/cm |
-| Livello acqua (float switch) | `13` | `INPUT_PULLUP`, HIGH = OK |
+| Livello acqua (float switch) | `13` | `INPUT_PULLUP`, HIGH = OK. Debounce 5 letture hardware + 5 software |
+
+> **Note hardware UNO Q**:
+> - `LED_BUILTIN` tradizionale non esiste: la board ha invece 2 LED RGB controllati dall'MCU (`D27401`, `D27402`) + matrice 8×13. Il LED che resta acceso visibilmente è il Power LED (`D27201`) che indica solo la presenza del rail 3.3 V.
+> - Pin analogici `A0` e `A1` (pH, EC) **non sono 5V-tolerant**: alimenta i sensori a 3.3 V per evitare danni al MCU STM32U585.
+> - Range temperatura operativa: **-10 °C … +60 °C**. Box esterno richiede ombreggiatura/ventilazione in estate.
 
 ### Attuatori
 
@@ -76,9 +81,12 @@ Tutto è automatizzato: **irrigazione schedulata**, **dosaggio pH/EC**, **rabboc
 
 - **Irrigazione schedulata**: ore `7–13`, `15–19`, `21` — una volta per ora per giorno.
 - **Ricircolo orario**: ogni ora al minuto 0 (±30 s).
-- **Dosaggio sicuro**: cooldown 15 min, max 20 dosaggi/giorno. Snapshot pH/EC pre e post salvati su DB.
-- **LCD 16×2 I2C** (`hd44780`): aggiornato in tempo reale con stato FSM e valori sensori.
-- **RTC DS1302**: ora sincronizzata da Python all'avvio tramite RPC.
+- **Dosaggio sicuro**: cooldown 15 min, irrigazione forzata dopo 3 dosaggi infruttuosi (`MAX_DOSING_BEFORE_IRRIGATION`). Snapshot pH/EC pre e post salvati su DB.
+- **OLED SSD1306 128×64 I2C** (driver locale `sketch/ssd1306_i2c_min.h`): header con ora RTC, zona stato FSM, slide rotanti (temp/pH/EC/livello). Health check I2C ogni 5 min con auto-recovery del bus.
+- **RTC DS1302**: sincronizzato da Python via `timeapi.io`; fallback a system time se offline. Endpoint `/api/set_time` per impostare manualmente l'orario quando la rete non è disponibile.
+- **Software watchdog (Python)**: rileva non-responsività dell'MCU tramite timeout bridge RPC, logga avvisi e segnala stato degradato via `/api/system_status`.
+- **Debounce float switch**: 5 letture hardware (2 ms intervallo) + finestra di 5 campioni lato Python → rigetta rumore elettrico su cavi lunghi.
+- **Auto-recovery ERROR**: se il livello torna OK stabile per 5 min, la FSM esce da `ERROR` automaticamente. Reset manuale via `/api/error_reset`.
 - **Dashboard web**: grafici storici (Chart.js + Socket.IO), comandi manuali, indicatori di stato.
 - **Time-series DB**: tutte le misure e gli stati FSM vengono registrati per analisi storica.
 
@@ -95,7 +103,7 @@ graph TD
             Sketch["Sketch (C++)"]
             Sensors["Sensori: NTC · pH · EC · Float"]
             Actuators["Attuatori: 4 Pompe · Valvola"]
-            LCD["LCD 16×2 I2C"]
+            LCD["OLED SSD1306 I2C"]
             RTC["RTC DS1302"]
             Sketch --> Sensors
             Sketch --> Actuators
@@ -121,13 +129,13 @@ graph TD
 
 ## Hardware richiesto
 
-- **Arduino UNO Q**
+- **Arduino UNO Q** (SKU `ABX00162`, 2 GB LPDDR4X / 16 GB eMMC)
 - Sensore NTC 10k (+ resistenza 10k per partitore)
 - Sensore pH analogico (es. DFRobot SEN0161)
 - Sensore EC analogico
 - Float switch digitale (NC o NO da configurare)
-- Display LCD 16×2 con interfaccia I2C (PCF8574 / MCP23008)
-- RTC DS1302 (+ cristallo 32.768 kHz e batteria CR2032)
+- Display **OLED SSD1306 128×64 I2C** (indirizzo `0x3C`)
+- RTC DS1302 (+ cristallo 32.768 kHz e batteria CR2032 carica — critico in ambienti offline)
 - 4 pompe peristaltiche / mini-pompe (pH-down, nutrienti, ricircolo, irrigazione)
 - 1 elettrovalvola 12V (rabbocco)
 - Driver relay/MOSFET per gli attuatori
@@ -141,10 +149,14 @@ graph TD
 1. Apri `sketch/sketch.ino` in **Arduino IDE 2.0+** con supporto per UNO Q.
 2. Installa le librerie richieste (Library Manager):
    - `Arduino_RouterBridge`
-   - `hd44780`
-   - `ClearDS1302`
-3. Seleziona board: **Arduino UNO Q**.
-4. Carica lo sketch.
+3. Driver inline nel repo (nessuna lib esterna):
+   - `sketch/ds1302.h` — RTC DS1302 3-wire
+   - `sketch/ntc_temp.h` — NTC 10k con lookup + EMA
+   - `sketch/ssd1306_i2c_min.h` — SSD1306 I2C minimale compatibile con UNO Q/Zephyr
+
+> **Nota watchdog**: su Arduino UNO Q lo sketch gira come task Zephyr, che riserva i peripheral hardware (IWDG incluso). L'accesso diretto ai registri IWDG causa hard fault. Il watchdog è implementato lato Python come *software watchdog*: Python monitora il bridge RPC e, se l'MCU non risponde oltre `MCU_HEALTH_TIMEOUT_SEC`, entra in stato degradato e logga un avviso critico.
+4. Seleziona board: **Arduino UNO Q**.
+5. Carica lo sketch.
 
 ### 2. Controller Python
 
@@ -170,23 +182,43 @@ WATERING_HOURS = [7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21]
 interval = 30  # secondi
 
 # Temporizzazioni FSM
-IRRIGATION_SEC      = 180   # 3 min
-DRAIN_WAIT_SEC      = 300   # 5 min
-DOSING_SEC          = 10    # 10 s
-MIXING_SEC          = 300   # 5 min
-RECIRCULATION_SEC   = 120   # 2 min
-REFILL_TIMEOUT_SEC  = 120   # 2 min (timeout → ERROR)
-DOSING_COOLDOWN_SEC = 900   # 15 min
-MAX_DOSINGS_PER_DAY = 20    # Limite giornaliero di dosaggi
-```
-REFILL_TIMEOUT_SEC  = 120   # 2 min (timeout → ERROR)
-DOSING_COOLDOWN_SEC = 900   # 15 min
+STARTUP_SETTLING_SEC         = 10    # 10 s assestamento sensori al boot
+IRRIGATION_SEC               = 180   # 3 min
+DRAIN_WAIT_SEC               = 300   # 5 min
+DOSING_SEC                   = 10    # 10 s
+MIXING_SEC                   = 300   # 5 min
+RECIRCULATION_SEC            = 120   # 2 min
+REFILL_TIMEOUT_SEC           = 120   # 2 min (timeout → ERROR)
+DOSING_COOLDOWN_SEC          = 900   # 15 min
+MAX_DOSING_BEFORE_IRRIGATION = 3     # dopo N dosaggi infruttuosi, irriga comunque
+ERROR_AUTO_RECOVER_SEC       = 300   # 5 min di livello OK stabile → esce da ERROR
+FLOAT_DEBOUNCE_SAMPLES       = 5     # letture consecutive per validare float switch
 
-# Soglie dosaggio pH/EC
-# pH target: 5.5–6.5 | EC target: 1.0–2.0 mS/cm
+# Soglie dosaggio pH/EC (modificabili da UI)
+PH_MIN = 5.5   PH_MAX = 6.5
+EC_MIN = 1.0   EC_MAX = 2.0
 ```
 
 La calibrazione del sensore pH si gestisce tramite `python/phdata.txt` (creato automaticamente al primo avvio con valori di default).
+
+### Endpoint API principali
+
+| Metodo | Path | Descrizione |
+|---|---|---|
+| GET | `/api/system_status` | Stato FSM, pompe, prossima irrigazione, uptime |
+| GET | `/api/current_sensors` | Letture attuali + soglie |
+| GET | `/api/command/{cmd}` | Comandi manuali (`start_irrigation`, `stop_all`, ecc.) |
+| GET | `/api/manual_dose/{pump}/{duration?}` | Dosaggio manuale (safety + cooldown) |
+| GET | `/api/config/update` | Aggiorna soglie pH/EC e intervallo |
+| GET | `/api/error_reset` | Forza uscita da `ERROR` → `IDLE` |
+| GET | `/api/set_time/{y}/{m}/{d}/{hh}/{mm}/{ss?}` | Imposta RTC manualmente (scenario offline) |
+
+### Scenario offline (senza WiFi)
+
+Senza internet `timeapi.io` fallisce e il system time Linux potrebbe essere errato. La FSM rileva `year < 2025` e si mette in pausa mostrando `"ORA NON VALIDA / imposta RTC da UI"` sull'OLED. Per procedere:
+
+1. Usa `/api/set_time/2026/4/19/8/0` per impostare l'RTC manualmente, oppure
+2. Tieni una batteria CR2032 carica nel DS1302 — l'orario persiste tra reboot.
 
 ---
 

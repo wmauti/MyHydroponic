@@ -1,6 +1,21 @@
 #pragma once
 #include <Arduino.h>
-#include <avr/pgmspace.h>
+
+// Compatibilità PROGMEM cross-platform.
+// L'UNO Q monta un STM32U585 (ARM Cortex-M33), NON un AVR: la flash è
+// memory-mapped, quindi PROGMEM è un no-op e pgm_read_word un accesso diretto.
+// Su AVR si usa il vero pgmspace. Così il modulo compila su entrambi i target
+// senza dipendere da <avr/pgmspace.h> (che su Zephyr/ARM non è garantito).
+#if defined(__AVR__)
+#  include <avr/pgmspace.h>
+#else
+#  ifndef PROGMEM
+#    define PROGMEM
+#  endif
+#  ifndef pgm_read_word
+#    define pgm_read_word(addr) (*(const uint16_t *)(addr))
+#  endif
+#endif
 
 // =============================================================
 // NTC 10k – Lettura temperatura con lookup PROGMEM,
@@ -125,8 +140,10 @@ void ntc_update(uint8_t pin) {
 void ntc_init(int16_t initTemp_x10 = 250) {
   _ntc_bufSum = (int32_t)NTC_NUM_SAMPLES * initTemp_x10;
   for (int i = 0; i < NTC_NUM_SAMPLES; i++) _ntc_buf[i] = initTemp_x10;
-  _ntc_bufFull  = false;
-  _ntc_bufIdx   = 0;
+  _ntc_bufFull  = true;   // FIX: il buffer e gia pieno di initTemp (warm-start),
+  _ntc_bufIdx   = 0;       // ntc_getAverage() deve mediare su tutti i NTC_NUM_SAMPLES
+                           // slot fin dal 1o campione, altrimenti con count=1 dopo la
+                           // prima lettura ritorna sum/(1*10) ~= 500 C invece di 25 C.
   ntc_Tfiltered = initTemp_x10 / 10.0f;
   ntc_Tinstant  = ntc_Tfiltered;
   _ntc_lastRead = millis();

@@ -8,10 +8,5 @@ profiles:
       - DebugLog (0.8.4)
       - ArxContainer (0.7.0)
       - ArxTypeTraits (0.3.2)
-      - Adafruit SSD1306 (2.5.16)
-      - dependency: Adafruit BusIO (1.17.4)
-      - Adafruit GFX Library (1.12.5)
-      - dependency: Arduino_RPClite (0.2.1)
-      - Arduino_RouterBridge (0.4.0)
 
 default_profile: default

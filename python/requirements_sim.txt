@@ -1,0 +1,6 @@
+# Dipendenze aggiuntive per SIM_MODE=1 (non necessarie sul vero UNO Q)
+# Installa con:
+#   pip install -r requirements_sim.txt --break-system-packages
+flask>=3.0
+flask-socketio>=5.3
+requests>=2.31

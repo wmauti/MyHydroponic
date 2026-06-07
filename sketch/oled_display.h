@@ -33,8 +33,7 @@
 #pragma once
 
 #include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include "ssd1306_i2c_min.h"
 
 // ── Configurazione hardware ────────────────────────────────────────────────
 #define OLED_W      128
@@ -51,7 +50,7 @@
 #define _CONTENT_H       46
 #define _OLED_REFRESH_MS 500    // refresh statico ogni 500ms (2 FPS, era ~10 FPS)
 
-static Adafruit_SSD1306 _oled(OLED_W, OLED_H, &Wire, OLED_RESET);
+static SSD1306I2CMin _oled(OLED_W, OLED_H, &Wire, OLED_RESET);
 
 // ── Stato interno ──────────────────────────────────────────────────────────
 static uint8_t  _currentSlide = 0;
@@ -240,18 +239,10 @@ static bool _safeDisplay() {
   return true;
 }
 
-// ── Transizione verticale animata ─────────────────────────────────────────
-static void _doSlideTransition(uint8_t nextSlide) {
-  for (int16_t off = _SLIDE_STEP_PX; off <= _CONTENT_H; off += _SLIDE_STEP_PX) {
-    _oled.fillRect(0, _CONTENT_TOP, OLED_W, _CONTENT_H, SSD1306_BLACK);
-    _drawSlide(_currentSlide, _CONTENT_TOP - off);
-    _drawSlide(nextSlide,    _CONTENT_TOP + _CONTENT_H - off);
-    _repairFixedZones();
-    if (!_safeDisplay()) return;  // abort transizione se I2C in errore
-    delay(12);
-  }
-  _currentSlide = nextSlide;
-}
+// _doSlideTransition() rimossa: l'animazione chiamava delay(12) per ogni step,
+// bloccando il loop MCU per ~72 ms totali durante ogni cambio slide.
+// Durante quel blocco il Bridge non poteva rispondere alle RPC del MPU.
+// Ora il cambio slide è istantaneo (vedi oled_tick). (fix manuale #4)
 
 // ── API pubblica ───────────────────────────────────────────────────────────
 
@@ -263,7 +254,11 @@ static bool oled_begin() {
   Wire.begin();
   // Nota: STM32U585 HAL ha timeout I2C interno (~100 ticks).
   // Wire.setWireTimeout() non è disponibile sul core STM32.
-  if (!_oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) return false;
+  if (!_oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+    // Primo tentativo fallito: bus I2C forse in stallo, tenta recovery
+    _recoverI2C();
+    if (!_oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) return false;
+  }
   _oled.clearDisplay();
   _repairFixedZones();
   _oled.display();
@@ -380,18 +375,19 @@ static bool oled_healthCheck() {
 }
 
 /**
- * Gestisce la rotazione automatica delle slide con transizione animata.
+ * Gestisce la rotazione automatica delle slide (cambio istantaneo, senza animazione).
  * DEVE essere chiamata nel loop() principale ad ogni iterazione.
- * Usa millis() per il timing — NON blocca con delay().
+ * Usa millis() per il timing — non blocca mai con delay().
  */
 static void oled_tick() {
   uint32_t now = millis();
 
-  // Transizione slide
+  // Cambio slide istantaneo ogni _SLIDE_HOLD_MS
   if (now - _slideTimer >= _SLIDE_HOLD_MS) {
-    uint8_t next = (_currentSlide + 1) % _NUM_SLIDES;
-    _doSlideTransition(next);
-    _slideTimer = millis();
+    _currentSlide = (_currentSlide + 1) % _NUM_SLIDES;
+    _slideTimer   = millis();
+    _oledFill(_CONTENT_TOP, _CONTENT_H);
+    _drawSlide(_currentSlide, _CONTENT_TOP);
     _updateHeader();
     _updateStateZone();
     _safeDisplay();
@@ -399,7 +395,7 @@ static void oled_tick() {
     return;
   }
 
-  // Refresh statico: max ogni _OLED_REFRESH_MS (500ms = 2 FPS)
+  // Refresh statico: max ogni _OLED_REFRESH_MS (500 ms = 2 FPS)
   if (now - _lastRefreshMs >= _OLED_REFRESH_MS) {
     _oledFill(_CONTENT_TOP, _CONTENT_H);
     _drawSlide(_currentSlide, _CONTENT_TOP);

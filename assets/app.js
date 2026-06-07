@@ -11,12 +11,18 @@ const SENSORS = {
     ec:    { resource: 'ec_ms',    wsEvent: 'ec_ms',     label: 'EC (mS/cm)',          unit: 'mS/cm', color: '#00bcd4', fill: 'rgba(0,188,212,0.10)' },
     ph:    { resource: 'ph_value', wsEvent: 'ph_value',  label: 'pH',                  unit: '',      color: '#4caf50', fill: 'rgba(76,175,80,0.10)' },
     phmv:  { resource: 'ph_mv',    wsEvent: 'ph_mv',     label: 'pH (mV)',             unit: 'mV',    color: '#f44336', fill: 'rgba(244,67,54,0.10)' },
-    level: { resource: 'float_ok', wsEvent: 'float_ok',  label: 'Livello',             unit: '',      color: '#ab47bc', fill: 'rgba(171,71,188,0.10)' },
+    // Livello vasca continuo (sensore ultrasuoni): mostra il riempimento %.
+    // L'evento socket `level_cm` porta {value: cm, pct, valid, ts}: il transform
+    // seleziona la % e scarta le letture non valide (sensore assente/timeout).
+    levelcm: { resource: 'level_pct', wsEvent: 'level_cm', label: 'Livello vasca', unit: '%', color: '#26a69a', fill: 'rgba(38,166,154,0.10)',
+               transform: (msg) => (msg && msg.valid && msg.pct != null ? { value: msg.pct, ts: msg.ts } : null) },
+    // Galleggiante: indicatore binario di sicurezza (OK/LOW).
+    level: { resource: 'float_ok', wsEvent: 'float_ok',  label: 'Galleggiante',        unit: '',      color: '#ab47bc', fill: 'rgba(171,71,188,0.10)' },
 };
 
 const TOP_ROW_SENSORS    = ['temp', 'ec'];
-const BOTTOM_ROW_SENSORS = ['ph', 'phmv', 'level'];
-const KPI_SENSORS        = ['temp', 'ec', 'ph', 'level'];
+const BOTTOM_ROW_SENSORS = ['ph', 'phmv', 'levelcm', 'level'];
+const KPI_SENSORS        = ['temp', 'ec', 'ph', 'levelcm', 'level'];
 
 /* ---------- RANGE BANDS (chartjs-plugin-annotation) ---------- */
 const RANGE_BANDS = {
@@ -30,6 +36,7 @@ const KPI_ALERTS = {
     ph:   { min: 5.5, max: 6.5 },
     ec:   { min: 1.0, max: 2.0 },
     temp: { min: 18,  max: 26  },
+    levelcm: { min: 25, max: 1000 },   // riempimento basso → evidenzia (refill imminente)
 };
 
 /* ---------- PUMP NAMES ---------- */
@@ -37,28 +44,38 @@ const PUMP_NAMES = ['irrigation', 'ph_down', 'nutrients', 'recirculation', 'refi
 
 /* ---------- TAB CONFIG ---------- */
 const TABS = [
-    { id: '1y',  label: '1 anno', start: '-365d', aggr: '1d',  maxPts: 400, showMin: false, showSec: false },
-    { id: '1m',  label: '1 mese', start: '-30d',  aggr: '6h',  maxPts: 200, showMin: false, showSec: false },
-    { id: '14d', label: '14 gg',  start: '-14d',  aggr: '2h',  maxPts: 200, showMin: false, showSec: false },
-    { id: '7d',  label: '7 gg',   start: '-7d',   aggr: '1h',  maxPts: 200, showMin: false, showSec: false },
-    { id: '1d',  label: '1 D',    start: '-1d',   aggr: '1h',  maxPts: 24,  showMin: true,  showSec: false },
-    { id: '1h',  label: '1 h',    start: '-1h',   aggr: '5m',  maxPts: 12,  showMin: true,  showSec: true  },
+    { id: '1y',  label: '1 year', start: '-365d', aggr: '1d',  maxPts: 400, showMin: false, showSec: false },
+    { id: '1m',  label: '1 month', start: '-30d',  aggr: '6h',  maxPts: 200, showMin: false, showSec: false },
+    { id: '14d', label: '14 days',  start: '-14d',  aggr: '2h',  maxPts: 200, showMin: false, showSec: false },
+    { id: '7d',  label: '7 days',   start: '-7d',   aggr: '1h',  maxPts: 200, showMin: false, showSec: false },
+    { id: '1d',  label: '1 day',    start: '-1d',   aggr: '1h',  maxPts: 24,  showMin: true,  showSec: false },
+    { id: '1h',  label: '1 hour',    start: '-1h',   aggr: '5m',  maxPts: 12,  showMin: true,  showSec: true  },
     { id: 'live',     label: 'Live',     isLive: true },
-    { id: 'dosaggi',  label: 'Dosaggi',  isDosaggi: true },
-    { id: 'settings', label: 'Sistema',  isSettings: true },
+    { id: 'dosaggi',  label: 'Dosing',  isDosaggi: true },
+    { id: 'settings', label: 'System',  isSettings: true },
 ];
 
-/* ---------- FSM STATE MAP ---------- */
+/* ---------- FSM STATE MAP ----------
+   Color is intentionally absent here: state styling lives in style.css
+   via the .state-badge.state-<NAME> selectors, sourced from the
+   four semantic tokens (--state-neutral / accent / warn / danger).
+   Keeping the JS out of the color decision prevents the two layers
+   from drifting (the prior code had REFILLING declared in two places
+   with different hexes). */
 const FSM_STATES = {
-    0: { name: 'IDLE',          color: '#2ecc71' },
-    1: { name: 'REFILLING',     color: '#e74c3c' },
-    2: { name: 'IRRIGATING',    color: '#3498db' },
-    3: { name: 'DOSING',        color: '#e74c3c' },
-    4: { name: 'MIXING',        color: '#f39c12' },
-    5: { name: 'RECIRCULATING', color: '#9b59b6' },
-    6: { name: 'ERROR',         color: '#c0392b' },
-    7: { name: 'DRAINING',      color: '#95a5a6' },
+    0: { name: 'IDLE'          },
+    1: { name: 'REFILLING'     },
+    2: { name: 'IRRIGATING'    },
+    3: { name: 'DOSING'        },
+    4: { name: 'MIXING'        },
+    5: { name: 'RECIRCULATING' },
+    6: { name: 'ERROR'         },
+    7: { name: 'DRAINING'      },
 };
+
+/* Reverse lookup: state name → FSM_STATES entry */
+const FSM_STATES_BY_NAME = {};
+Object.values(FSM_STATES).forEach(v => { FSM_STATES_BY_NAME[v.name] = v; });
 
 /* ---------- CHART STORE ---------- */
 // charts[tabId][sensorKey] = { canvas, chart, data }
@@ -67,6 +84,65 @@ const charts = {};
 /* ---------- KPI STATE ---------- */
 const kpiState = {};
 KPI_SENSORS.forEach(k => { kpiState[k] = { current: null, prev: null, history: [] }; });
+
+/* ---------- STATE TIMER ---------- */
+let _stateStartTs    = null;   // Date.now() al momento dell'ingresso nello stato
+let _stateDurSec     = null;   // durata totale (null = nessun timer)
+let _stateTimerIval  = null;   // handle setInterval
+
+/* ---------- FSM HISTORY REAL-TIME TRACKING ---------- */
+// Traccia lo stato precedente per calcolare la durata quando arriva il prossimo state_changed
+let _fsmPrevState    = null;   // nome stato precedente (string)
+let _fsmPrevTs       = null;   // timestamp (ms) ingresso nello stato precedente
+
+const STATE_COLORS = {
+    IDLE: '#2ecc71', IRRIGATING: '#3498db', DRAINING: '#f39c12',
+    RECIRCULATING: '#9b59b6', REFILLING: '#1abc9c',
+    DOSING: '#e67e22', MIXING: '#f39c12', ERROR: '#e74c3c',
+};
+
+function initStateTimer(state, durationSec, elapsedSec) {
+    _stateDurSec    = durationSec || null;
+    _stateStartTs   = (durationSec != null) ? Date.now() - (elapsedSec || 0) * 1000 : null;
+    if (_stateTimerIval) { clearInterval(_stateTimerIval); _stateTimerIval = null; }
+    _tickStateTimer(state);
+    if (_stateDurSec != null) {
+        _stateTimerIval = setInterval(() => _tickStateTimer(state), 1000);
+    }
+}
+
+function _tickStateTimer(state) {
+    const timerEl = document.getElementById('state-timer');
+    const barEl   = document.getElementById('state-progress-bar');
+    const wrapEl  = document.getElementById('state-progress-wrap');
+    if (!timerEl) return;
+
+    if (_stateDurSec == null || _stateStartTs == null) {
+        timerEl.textContent = '';
+        timerEl.className   = 'state-timer';
+        if (wrapEl) wrapEl.style.display = 'none';
+        return;
+    }
+
+    const elapsed   = (Date.now() - _stateStartTs) / 1000;
+    const remaining = Math.max(0, _stateDurSec - elapsed);
+    const progress  = Math.min(1, elapsed / _stateDurSec);
+
+    // Testo countdown
+    if (remaining >= 60) {
+        const m = Math.floor(remaining / 60);
+        const s = Math.floor(remaining % 60);
+        timerEl.textContent = `${m}m ${String(s).padStart(2,'0')}s`;
+    } else {
+        timerEl.textContent = `${Math.ceil(remaining)}s`;
+    }
+    timerEl.className = 'state-timer' + (remaining < 10 ? ' urgent' : '');
+
+    // Barra progresso
+    const color = STATE_COLORS[state] || 'var(--text-muted)';
+    if (wrapEl) wrapEl.style.display = 'block';
+    if (barEl)  { barEl.style.width = `${progress * 100}%`; barEl.style.background = color; }
+}
 
 let liveCircleTimeout = null;
 const noDataTimeout = 10000;
@@ -84,7 +160,31 @@ document.addEventListener('DOMContentLoaded', () => {
     buildTabContents();
     initSocketIO();
     initSystemInfo();
+    prefetchCurrentSensors();   // popola le KPI subito, senza aspettare il primo Socket.IO
 });
+
+/**
+ * Legge i sensori correnti via REST al caricamento della pagina.
+ * Evita che le KPI card restino a '--' per un intero ciclo (fino a 30s).
+ */
+async function prefetchCurrentSensors() {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/current_sensors`);
+        if (!resp.ok) return;
+        const d = await resp.json();
+        if (d.status !== 'ok') return;
+        const now = Date.now();
+        // Inietta i valori come se fossero arrivati via Socket.IO
+        if (d.temp  != null) updateKPI('temp',  { value: d.temp,  ts: now });
+        if (d.ec    != null) updateKPI('ec',    { value: d.ec,    ts: now });
+        if (d.ph    != null) updateKPI('ph',    { value: d.ph,    ts: now });
+        if (d.level != null) updateKPI('level', { value: d.level ? 1 : 0, ts: now });
+        if (d.level_pct != null) updateKPI('levelcm', { value: d.level_pct, ts: now });
+        // Aggiorna badge stato FSM
+        const el = document.getElementById('system-status');
+        if (el && d.fsm_state) { el.textContent = d.fsm_state; el.className = 'status-value ' + d.fsm_state; }
+    } catch (_) { /* silenzioso: se fallisce arriva comunque via Socket.IO */ }
+}
 
 /* ---------- KPI CARDS ---------- */
 function buildKPICards() {
@@ -216,29 +316,29 @@ function initChartsForTab(tab, parentEl) {
 function buildDosaggiHTML() {
     return `
         <div class="dosaggi-kpi-row">
-            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Dosaggi (7gg)</div><div class="kpi-value" id="dos-count">--</div></div>
-            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Durata media</div><div class="kpi-value" id="dos-avg-dur">--</div></div>
-            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Intervallo medio</div><div class="kpi-value" id="dos-avg-int">--</div></div>
-            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Efficacia</div><div class="kpi-value" id="dos-eff">--%</div></div>
+            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Dosing (7gg)</div><div class="kpi-value" id="dos-count">--</div></div>
+            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Duration media</div><div class="kpi-value" id="dos-avg-dur">--</div></div>
+            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Interval medio</div><div class="kpi-value" id="dos-avg-int">--</div></div>
+            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Effectiveness</div><div class="kpi-value" id="dos-eff">--%</div></div>
         </div>
 
         <!-- DOSAGGIO MANUALE -->
         <div class="container dosaggi-table-container manual-dose-panel">
-            <div class="graph-header"><span>Dosaggio manuale</span></div>
+            <div class="graph-header"><span>Manual dosing</span></div>
             <div class="manual-dose-status" id="manual-dose-status">
                 <div class="dose-sensor-row">
                     <div class="dose-sensor-item">
-                        <span class="dose-sensor-label">pH attuale</span>
+                        <span class="dose-sensor-label">Current pH</span>
                         <span class="dose-sensor-value" id="dose-ph-current">--</span>
                         <span class="dose-sensor-range" id="dose-ph-range">range --</span>
                     </div>
                     <div class="dose-sensor-item">
-                        <span class="dose-sensor-label">EC attuale</span>
+                        <span class="dose-sensor-label">Current EC</span>
                         <span class="dose-sensor-value" id="dose-ec-current">--</span>
                         <span class="dose-sensor-range" id="dose-ec-range">range --</span>
                     </div>
                     <div class="dose-sensor-item">
-                        <span class="dose-sensor-label">Stato</span>
+                        <span class="dose-sensor-label">State</span>
                         <span class="dose-sensor-value" id="dose-fsm-state">--</span>
                     </div>
                     <div class="dose-sensor-item">
@@ -249,7 +349,7 @@ function buildDosaggiHTML() {
             </div>
             <div class="manual-dose-controls">
                 <div class="dose-control-group">
-                    <label class="dose-control-label">Durata (s)</label>
+                    <label class="dose-control-label">Duration (s)</label>
                     <input type="range" id="dose-duration" min="1" max="30" value="5" oninput="updateDoseDurationLabel()">
                     <span class="dose-duration-value" id="dose-duration-label">5s</span>
                 </div>
@@ -264,83 +364,256 @@ function buildDosaggiHTML() {
                     </button>
                 </div>
             </div>
+            <div class="dose-gate-hint" id="dose-gate-hint" style="display:none"></div>
             <div class="dose-feedback" id="dose-feedback" style="display:none"></div>
         </div>
 
+        <!-- SEZIONE LIQUIDI (Fase 1: configurazione bottiglie, livelli, test pompe) -->
+        <div class="container dosaggi-table-container liquids-section">
+            <div class="graph-header">
+                <span>Liquids</span>
+                <span class="liquids-hint">Configuration bottiglie, livelli e calibrazione pompe</span>
+            </div>
+            <div class="liquids-cards" id="liquids-cards">
+                <!-- popolato da renderLiquidsCards() -->
+            </div>
+            <div class="liquids-tank-row">
+                <label class="liquids-tank-label">Tank volume (L)</label>
+                <input type="number" step="0.1" min="1" id="liq-tank-volume" value="60" class="liquids-input liquids-input-sm">
+                <button class="btn btn-save liquids-btn-sm" onclick="saveTankVolume()">Save</button>
+                <span class="liquids-tank-hint" id="liq-tank-hint"></span>
+            </div>
+        </div>
+
+        <!-- SEZIONE PID (Fase 2: controllo adattivo pH/EC, parametri, stato, lockout) -->
+        <div class="container dosaggi-table-container pid-section">
+            <div class="graph-header">
+                <span>Controllo PID (Fase 2)</span>
+                <span class="pid-header-status" id="pid-master-status">
+                    <span class="badge badge-warn" id="pid-master-badge">DRY-RUN</span>
+                </span>
+            </div>
+            <div class="pid-master-row">
+                <label class="pid-master-toggle">
+                    <input type="checkbox" id="pid-enabled-cb" onchange="togglePidEnabled()">
+                    <span>Enable PID (attiva fisicamente le pompe)</span>
+                </label>
+                <label class="pid-master-toggle">
+                    <input type="checkbox" id="pid-ultra-cb" onchange="toggleUltraConservative()" checked>
+                    <span>Modalit&agrave; ultra-conservativa (micro-dosi, kp/ki dimezzati)</span>
+                </label>
+                <button class="btn liquids-btn-sm" onclick="resetPidLockouts()">Reset lockout</button>
+            </div>
+            <div class="pid-cards" id="pid-cards">
+                <!-- popolato da renderPidCards() -->
+            </div>
+        </div>
+
+        <!-- SEZIONE Consumi & Anomalie (Fase 2: grafico, autonomia stimata, alert) -->
+        <div class="container dosaggi-table-container consumption-section">
+            <div class="graph-header">
+                <span>Consumi e autonomia (Fase 2)</span>
+                <span class="liquids-hint">Storico 30 gg + forecast lineare</span>
+            </div>
+            <div id="consumption-alerts" class="consumption-alerts"></div>
+            <div class="consumption-charts">
+                <div class="consumption-chart-wrap">
+                    <div class="consumption-chart-title">pH Down</div>
+                    <canvas id="cons-chart-ph_down"></canvas>
+                </div>
+                <div class="consumption-chart-wrap">
+                    <div class="consumption-chart-title">Nutrients EC</div>
+                    <canvas id="cons-chart-nutrients"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- REGISTRO RICARICHE -->
         <div class="container dosaggi-table-container">
-            <div class="graph-header"><span>Cicli dosaggio (7 giorni)</span></div>
+            <div class="graph-header"><span>Refill log liquidi</span></div>
+            <div class="refill-buttons">
+                <button class="btn btn-dose btn-dose-ph" id="btn-refill-ph" onclick="recordRefill('ph_down')">
+                    <span class="dose-btn-icon">&#9878;</span>
+                    pH Down ricaricato
+                </button>
+                <button class="btn btn-dose btn-dose-ec" id="btn-refill-nu" onclick="recordRefill('nutrients')">
+                    <span class="dose-btn-icon">&#9883;</span>
+                    Nutrients ricaricati
+                </button>
+            </div>
+            <div class="table-scroll" style="margin-top:12px">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>Timestamp</th><th>Liquido</th>
+                    </tr></thead>
+                    <tbody id="refill-tbody"></tbody>
+                </table>
+            </div>
+            <div class="pagination" id="refill-pagination"></div>
+        </div>
+
+        <div class="container dosaggi-table-container">
+            <div class="graph-header"><span>Dosing cycles (7 giorni)</span></div>
             <div class="table-scroll">
                 <table class="data-table">
                     <thead><tr>
-                        <th>Timestamp</th><th>pH prima</th><th>pH dopo</th><th>\u0394 pH</th>
-                        <th>EC prima</th><th>EC dopo</th><th>\u0394 EC</th><th>Risultato</th>
+                        <th>Timestamp</th><th>pH before</th><th>pH after</th><th>\u0394 pH</th>
+                        <th>EC before</th><th>EC after</th><th>\u0394 EC</th><th>Result</th>
                     </tr></thead>
                     <tbody id="dosing-tbody"></tbody>
                 </table>
             </div>
             <div class="pagination" id="dosing-pagination"></div>
         </div>
-
-        <div class="container dosaggi-table-container">
-            <div class="graph-header"><span>Storico FSM (7 giorni)</span></div>
-            <div class="table-scroll">
-                <table class="data-table">
-                    <thead><tr>
-                        <th>Timestamp</th><th>Stato</th><th>Durata (min)</th>
-                    </tr></thead>
-                    <tbody id="fsm-tbody"></tbody>
-                </table>
-            </div>
-            <div class="pagination" id="fsm-pagination"></div>
-        </div>`;
-}
+`;}
 
 let dosingData = [];
 let fsmData = [];
+let refillData = [];
 let dosingPage = 0;
 let fsmPage = 0;
+let refillPage = 0;
 const PAGE_SIZE = 10;
 
+/* Fetch dosing cycles from dedicated SQLite API */
+async function fetchDosaggi(days) {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/dosaggio/${days}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (data.error) return [];
+        return data;
+    } catch (e) {
+        console.log('Dosing fetch error:', e.message);
+        return [];
+    }
+}
+
+async function fetchRefills(days) {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/refills/${days}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (data.error) return [];
+        return data;
+    } catch (e) {
+        console.log('Refills fetch error:', e.message);
+        return [];
+    }
+}
+
+async function recordRefill(type) {
+    const btnId = type === 'ph_down' ? 'btn-refill-ph' : 'btn-refill-nu';
+    const btn = document.getElementById(btnId);
+    const origText = btn.innerHTML;
+    try {
+        btn.disabled = true;
+        const resp = await fetch(`http://${window.location.host}/api/refill/${type}`, { method: 'POST' });
+        const data = await resp.json();
+        if (data.ok) {
+            btn.innerHTML = '<span class="dose-btn-icon">&#10003;</span> Saved';
+            setTimeout(() => { btn.innerHTML = origText; btn.disabled = false; }, 2000);
+            loadDosaggiTab();
+        } else {
+            btn.innerHTML = '<span class="dose-btn-icon">&#10007;</span> Error';
+            setTimeout(() => { btn.innerHTML = origText; btn.disabled = false; }, 2000);
+        }
+    } catch (e) {
+        btn.innerHTML = '<span class="dose-btn-icon">&#10007;</span> Error';
+        setTimeout(() => { btn.innerHTML = origText; btn.disabled = false; }, 2000);
+    }
+}
+
+function renderRefillTable() {
+    const tbody = document.getElementById('refill-tbody');
+    if (!tbody) return;
+    if (refillData.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="2" style="text-align:center;color:#888;padding:12px">Nessuna ricarica registrata negli ultimi 7 giorni</td></tr>';
+        document.getElementById('refill-pagination').innerHTML = '';
+        return;
+    }
+    const REFILL_LABELS = { ph_down: 'pH Down', nutrients: 'Nutrients' };
+    const page = refillData.slice(refillPage * PAGE_SIZE, (refillPage + 1) * PAGE_SIZE);
+    tbody.innerHTML = page.map(r => `<tr>
+        <td>${fmtTs(r.ts)}</td>
+        <td><span class="state-badge refill-${r.type}">${REFILL_LABELS[r.type] || r.type}</span></td>
+    </tr>`).join('');
+    renderPagination('refill-pagination', refillData.length, refillPage, p => { refillPage = p; renderRefillTable(); });
+}
+
+/* Fetch FSM history from dedicated SQLite API */
+async function fetchFsmHistory(days) {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/fsm/${days}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (data.error) return [];
+        return data;
+    } catch (e) {
+        console.log('FSM history fetch error:', e.message);
+        return [];
+    }
+}
+
 async function loadDosaggiTab() {
-    const [phBefore, phAfter, ecBefore, ecAfter, fsmRaw] = await Promise.all([
-        listSamples('dosing_ph_before', '-7d', '1m'),
-        listSamples('dosing_ph_after',  '-7d', '1m'),
-        listSamples('dosing_ec_before', '-7d', '1m'),
-        listSamples('dosing_ec_after',  '-7d', '1m'),
-        listSamples('fsm_state',        '-7d', '1m'),
+    const [dosaggiRaw, refillRaw] = await Promise.all([
+        fetchDosaggi(7),
+        fetchRefills(7),
+        loadLiquids(),
+        loadPidStatus(),
+        loadConsumptionCharts(),
     ]);
 
-    // Build dosing cycles
-    dosingData = buildDosingCycles(phBefore, phAfter, ecBefore, ecAfter);
-    dosingPage = 0;
+    // Transform API response to internal format used by render functions
+    dosingData = (dosaggiRaw || []).map(r => ({
+        ts:       r.ts,
+        phBefore: r.ph_before,
+        phAfter:  r.ph_after,
+        deltaPh:  r.delta_ph,
+        ecBefore: r.ec_before,
+        ecAfter:  r.ec_after,
+        deltaEc:  r.delta_ec,
+        source:   r.source,
+    }));
+    // Preserva la pagina corrente durante l'auto-refresh (ogni 60s): prima veniva
+    // forzata a 0, riportando l'utente in cima ad ogni aggiornamento. Clamp al
+    // massimo valido nel caso il numero di righe sia diminuito.
+    const _dosingPages = Math.max(1, Math.ceil(dosingData.length / PAGE_SIZE));
+    if (dosingPage >= _dosingPages) dosingPage = _dosingPages - 1;
     renderDosingTable();
 
-    // Build FSM events
-    fsmData = buildFSMEvents(fsmRaw);
-    fsmPage = 0;
-    renderFSMTable();
+    refillData = refillRaw || [];
+    const _refillPages = Math.max(1, Math.ceil(refillData.length / PAGE_SIZE));
+    if (refillPage >= _refillPages) refillPage = _refillPages - 1;
+    renderRefillTable();
 
-    // KPI summary
     updateDosaggiKPI();
 }
 
 function buildDosingCycles(phB, phA, ecB, ecA) {
-    if (!phB || !phA) return [];
+    if (!phB || !phA || phB.length === 0) return [];
     const cycles = [];
-    const len = Math.min(phB.length, phA.length);
-    for (let i = 0; i < len; i++) {
+    let aIdx = 0;
+    for (let i = 0; i < phB.length; i++) {
+        const beforeTs = phB[i].ts;
+        // Pair by timestamp: find first 'after' sample with ts > beforeTs.
+        // Index-based pairing breaks when aborted cycles drop NaN entries from phA.
+        while (aIdx < phA.length && phA[aIdx].ts <= beforeTs) aIdx++;
+        if (aIdx >= phA.length) break;
         const phBefore = phB[i].value;
-        const phAfter  = phA[i].value;
-        const ecBefore = (ecB && ecB[i]) ? ecB[i].value : null;
-        const ecAfter  = (ecA && ecA[i]) ? ecA[i].value : null;
-        if (phBefore === 0 && phAfter === 0) continue; // skip empty
+        const phAfter  = phA[aIdx].value;
+        // ecB/ecA are written at the same ts as phB/phA respectively, so use same indices.
+        const ecBefore = (ecB && ecB[i])    ? ecB[i].value    : null;
+        const ecAfter  = (ecA && ecA[aIdx]) ? ecA[aIdx].value : null;
+        if (phBefore === 0 && phAfter === 0) { aIdx++; continue; }
         cycles.push({
-            ts: phB[i].ts,
+            ts: beforeTs,
             phBefore, phAfter,
             ecBefore, ecAfter,
             deltaPh: phAfter - phBefore,
             deltaEc: (ecBefore !== null && ecAfter !== null) ? ecAfter - ecBefore : null,
         });
+        aIdx++;
     }
     return cycles.reverse(); // newest first
 }
@@ -354,6 +627,11 @@ function getDosingResult(cycle) {
 
 function renderDosingTable() {
     const tbody = document.getElementById('dosing-tbody');
+    if (dosingData.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#888;padding:12px">Nessun ciclo di dosaggio registrato negli ultimi 7 giorni</td></tr>';
+        document.getElementById('dosing-pagination').innerHTML = '';
+        return;
+    }
     const page = dosingData.slice(dosingPage * PAGE_SIZE, (dosingPage + 1) * PAGE_SIZE);
     tbody.innerHTML = page.map(c => {
         const r = getDosingResult(c);
@@ -364,7 +642,7 @@ function renderDosingTable() {
             <td>${c.ecBefore !== null ? c.ecBefore.toFixed(2) : '--'}</td>
             <td>${c.ecAfter !== null ? c.ecAfter.toFixed(2) : '--'}</td>
             <td>${c.deltaEc !== null ? ((c.deltaEc > 0 ? '+' : '') + c.deltaEc.toFixed(2)) : '--'}</td>
-            <td><span class="badge ${r.cls}">${r.text}</span></td>
+            <td><span class="badge ${r.cls}">${r.text}</span> ${c.source === 'manual' ? '<span class="badge badge-manual">M</span>' : ''}</td>
         </tr>`;
     }).join('');
     renderPagination('dosing-pagination', dosingData.length, dosingPage, p => { dosingPage = p; renderDosingTable(); });
@@ -375,7 +653,7 @@ function buildFSMEvents(raw) {
     const events = [];
     for (let i = 0; i < raw.length - 1; i++) {
         const stateVal = Math.round(raw[i].value);
-        const stateInfo = FSM_STATES[stateVal] || { name: `STATE_${stateVal}`, color: '#888' };
+        const stateInfo = FSM_STATES[stateVal] || { name: `STATE_${stateVal}` };
         const durMin = ((raw[i + 1].ts - raw[i].ts) / 60000).toFixed(1);
         if (stateVal === 0 && durMin > 60) continue; // skip long IDLE
         events.push({ ts: raw[i].ts, state: stateInfo, duration: durMin });
@@ -385,12 +663,17 @@ function buildFSMEvents(raw) {
 
 function renderFSMTable() {
     const tbody = document.getElementById('fsm-tbody');
+    if (fsmData.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:#888;padding:12px">Nessun cambio di stato registrato negli ultimi 7 giorni</td></tr>';
+        document.getElementById('fsm-pagination').innerHTML = '';
+        return;
+    }
     const page = fsmData.slice(fsmPage * PAGE_SIZE, (fsmPage + 1) * PAGE_SIZE);
     tbody.innerHTML = page.map(e => `<tr>
         <td>${fmtTs(e.ts)}</td>
-        <td><span class="state-badge" style="background:${e.state.color}">${e.state.name}</span></td>
+        <td><span class="state-badge state-${e.state.name}">${e.state.name}</span></td>
         <td>${e.duration}</td>
-    </tr>`).join('');
+        </tr>`).join('');
     renderPagination('fsm-pagination', fsmData.length, fsmPage, p => { fsmPage = p; renderFSMTable(); });
 }
 
@@ -404,11 +687,17 @@ function updateDosaggiKPI() {
     }
 
     if (dosingData.length >= 2) {
+        // FIX "NaN min": i timestamp possono arrivare come interi ms (simulatore) o
+        // come stringhe ISO-8601 (InfluxDB reale). La sottrazione diretta di stringhe
+        // dà NaN. Normalizziamo a ms con Date.getTime() e scartiamo coppie non valide.
+        const toMs = (t) => (typeof t === 'number' ? t : new Date(t).getTime());
         const intervals = [];
         for (let i = 0; i < dosingData.length - 1; i++) {
-            intervals.push(Math.abs(dosingData[i].ts - dosingData[i + 1].ts) / 60000);
+            const a = toMs(dosingData[i].ts), b = toMs(dosingData[i + 1].ts);
+            if (isFinite(a) && isFinite(b)) intervals.push(Math.abs(a - b) / 60000);
         }
-        el('dos-avg-int').textContent = Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length) + ' min';
+        const avg = intervals.length ? intervals.reduce((a, b) => a + b, 0) / intervals.length : NaN;
+        el('dos-avg-int').textContent = isFinite(avg) ? Math.round(avg) + ' min' : '--';
     }
 
     // avg duration not available from before/after only; show "--"
@@ -417,12 +706,29 @@ function updateDosaggiKPI() {
 
 function renderPagination(containerId, totalItems, currentPage, onPageChange) {
     const container = document.getElementById(containerId);
+    if (!container) return;
     const totalPages = Math.ceil(totalItems / PAGE_SIZE);
-    if (totalPages <= 1) { container.innerHTML = ''; return; }
+    if (!isFinite(totalPages) || totalPages <= 1) { container.innerHTML = ''; return; }
+
+    // FIX "paginazione infinita": mostra solo una finestra di pagine attorno alla
+    // corrente (prima, ultima, corrente ±1) con ellissi. Prima venivano resi TUTTI
+    // i numeri di pagina: con centinaia di cicli di dosaggio la barra esplodeva in
+    // decine/centinaia di bottoni, appesantendo la pagina e rendendola lenta.
+    const WINDOW = 1;
+    const pages = new Set([0, totalPages - 1, currentPage]);
+    for (let d = 1; d <= WINDOW; d++) {
+        if (currentPage - d >= 0)            pages.add(currentPage - d);
+        if (currentPage + d <= totalPages - 1) pages.add(currentPage + d);
+    }
+    const ordered = Array.from(pages).sort((a, b) => a - b);
+
     let html = '';
     if (currentPage > 0) html += `<button class="btn btn-page" data-p="${currentPage - 1}">&laquo;</button>`;
-    for (let i = 0; i < totalPages; i++) {
+    let prev = null;
+    for (const i of ordered) {
+        if (prev !== null && i - prev > 1) html += `<span class="page-ellipsis">&hellip;</span>`;
         html += `<button class="btn btn-page${i === currentPage ? ' active' : ''}" data-p="${i}">${i + 1}</button>`;
+        prev = i;
     }
     if (currentPage < totalPages - 1) html += `<button class="btn btn-page" data-p="${currentPage + 1}">&raquo;</button>`;
     container.innerHTML = html;
@@ -488,10 +794,10 @@ async function exportCSV(tabId) {
     });
 
     const sorted = [...tsMap.entries()].sort((a, b) => a[0] - b[0]);
-    const header = 'timestamp,temp_c,ec_ms,ph,ph_mv,level\n';
+    const header = 'timestamp,temp_c,ec_ms,ph,ph_mv,level,level_pct\n';
     const rows = sorted.map(([ts, vals]) => {
         const d = new Date(ts).toISOString();
-        return `${d},${vals.temp ?? ''},${vals.ec ?? ''},${vals.ph ?? ''},${vals.phmv ?? ''},${vals.level ?? ''}`;
+        return `${d},${vals.temp ?? ''},${vals.ec ?? ''},${vals.ph ?? ''},${vals.phmv ?? ''},${vals.level ?? ''},${vals.levelcm ?? ''}`;
     }).join('\n');
 
     const blob = new Blob([header + rows], { type: 'text/csv' });
@@ -513,6 +819,10 @@ async function exportCSV(tabId) {
 function initSocketIO() {
     socket.on('connect', () => {
         if (errorContainer) { errorContainer.style.display = 'none'; errorContainer.textContent = ''; }
+        // Dopo ogni (ri)connessione risincronizza stato + pompe dalla fonte autorevole:
+        // gli eventi emessi mentre il client era disconnesso NON vengono ritrasmessi da
+        // Socket.IO, quindi senza questo recupero gli indicatori resterebbero sfasati.
+        reconcileSystemState();
     });
 
     socket.on('disconnect', () => {
@@ -524,7 +834,11 @@ function initSocketIO() {
 
     // Live chart data
     for (const [key, sensor] of Object.entries(SENSORS)) {
-        socket.on(sensor.wsEvent, (msg) => {
+        socket.on(sensor.wsEvent, (raw) => {
+            // Alcuni sensori (es. livello ultrasuoni) normalizzano il payload e
+            // possono scartare letture non valide ritornando null.
+            const msg = sensor.transform ? sensor.transform(raw) : raw;
+            if (msg == null) return;
             if (charts['live'] && charts['live'][key]) {
                 renderChartData(charts['live'][key], [msg]);
             }
@@ -539,6 +853,32 @@ function initSocketIO() {
             statusEl.textContent = msg.state;
             statusEl.className = 'status-value ' + msg.state;
         }
+        // Avvia timer dal punto zero (transizione appena avvenuta)
+        initStateTimer(msg.state, msg.duration_sec ?? null, 0);
+
+        // Aggiorna FSM history table in real-time (fix: la tabella non si aggiornava
+        // durante la simulazione perché caricava solo da DB storico ogni 60s)
+        const nowTs = Date.now();
+        if (_fsmPrevState !== null && _fsmPrevTs !== null) {
+            const durationMin = Math.round((nowTs - _fsmPrevTs) / 6000) / 10; // 1 dec
+            // Filtra IDLE molto lunghi (non informativi, come fa il server)
+            if (!(_fsmPrevState === 'IDLE' && durationMin > 60)) {
+                const newEntry = {
+                    ts:       _fsmPrevTs,
+                    state:    FSM_STATES_BY_NAME[_fsmPrevState] || { name: _fsmPrevState },
+                    duration: String(durationMin),
+                };
+                fsmData.unshift(newEntry);            // newest first
+                if (fsmData.length > 300) fsmData.pop(); // cap memoria
+                // Ri-renderizza solo se siamo a pagina 0 (per non spostare la view)
+                if (fsmPage === 0) renderFSMTable();
+            }
+        }
+        _fsmPrevState = msg.state;
+        _fsmPrevTs    = nowTs;
+
+        // Aggiorna stato pulsanti in base al nuovo stato FSM
+        updateActionButtons(msg.state);
     });
 
     // Server clock
@@ -551,18 +891,68 @@ function initSocketIO() {
     socket.on('pump_status', (msg) => {
         updatePumpStatus(msg);
     });
+
+    // Liquids realtime updates (snapshot completo o singolo dispense)
+    socket.on('liquids_update', (msg) => {
+        // Aggiorna i livelli bottiglie ad OGNI dosaggio (auto o manuale), anche se la
+        // tab Dosing non è in primo piano. Prima il refresh avveniva solo a tab attiva:
+        // così, durante il dosaggio automatico mentre si guardava un'altra tab, il
+        // livello del liquido non veniva più tracciato finché non si rientrava.
+        if (document.getElementById('liquids-cards')) {
+            loadLiquids();
+        }
+    });
+
+    // Fase 2: aggiornamenti PID realtime
+    socket.on('pid_status', (msg) => {
+        _pidStatus = msg;
+        renderPidCards();
+    });
+
+    socket.on('pid_alert', (msg) => {
+        showPidAlert(msg);
+    });
 }
 
 /* Fetch system status on first load for pump bar + next irrigation */
 function initSystemInfo() {
     loadSystemStatus();
-    // Refresh system info every 60s
+    // Riconciliazione di stato su TUTTE le tab (fix: stati disallineati).
+    // Header, barra pompe e pulsanti azione derivavano da canali socket separati
+    // (state_changed / pump_status): se un evento si perdeva (reconnect, blip di
+    // rete) un indicatore restava "congelato" su uno stato vecchio mentre gli altri
+    // avanzavano — es. header IDLE, barra "Irrigazione" attiva, pannello MIXING.
+    // Ogni 7s ri-allineiamo tutto dall'unica fonte autorevole /api/system_status.
     setInterval(() => {
         const settingsTab = document.getElementById('tab-settings');
         if (settingsTab && settingsTab.classList.contains('active')) {
-            loadSystemStatus();
+            loadSystemStatus();        // refresh completo (config + FSM history) sul tab System
+        } else {
+            reconcileSystemState();    // refresh leggero (stato + pompe + pulsanti) altrove
         }
-    }, 60000);
+    }, 7000);
+}
+
+/* Refresh leggero della sola sezione "stato": header FSM, barra pompe, pulsanti
+   azione e timer. Unica fonte = /api/system_status (stessa variabile `state` e
+   stesso `pump_status` del backend), così i tre indicatori non divergono mai. */
+async function reconcileSystemState() {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/system_status`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.state) {
+            const statusEl = document.getElementById('system-status');
+            if (statusEl) { statusEl.textContent = data.state; statusEl.className = 'status-value ' + data.state; }
+            initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
+            updateActionButtons(data.state);
+        }
+        if (data.pumps) updatePumpStatus(data.pumps);
+        const nextEl = document.getElementById('next-irrig-text');
+        if (nextEl && data.next_irrigation) nextEl.textContent = data.next_irrigation;
+    } catch (e) {
+        /* silenzioso: la prossima iterazione riproverà */
+    }
 }
 
 /* ================================================================
@@ -596,7 +986,7 @@ function updateKPI(key, msg) {
         // Alert for low water
         if (card) card.classList.toggle('kpi-alert', state.current < 1);
     } else {
-        valEl.textContent = state.current.toFixed(2);
+        valEl.textContent = state.current.toFixed(key === 'levelcm' ? 0 : 2);
         if (trendEl && state.prev !== null) {
             const diff = state.current - state.prev;
             trendEl.textContent = diff > 0.01 ? '\u25b2' : (diff < -0.01 ? '\u25bc' : '\u25cf');
@@ -717,7 +1107,7 @@ function newChart(ctx, obj, sensorKey) {
                 displayColors: false,
                 callbacks: {
                     title: () => '',
-                    label: (context) => `${context.label} \u2014 ${context.parsed.y.toFixed(2)} ${obj.unit || ''}`,
+                    label: (context) => `${context.label}: ${context.parsed.y.toFixed(2)} ${obj.unit || ''}`,
                 },
             },
         },
@@ -763,32 +1153,122 @@ function newChartData(borderColor, backgroundColor) {
 
 function buildSettingsHTML() {
     return `
+        <!-- STATUS STRIP -->
         <div class="sysinfo-grid" id="sysinfo-grid">
+            <div class="sysinfo-item"><span class="sysinfo-label">State</span><span class="sysinfo-value" id="sys-state">--</span></div>
+            <div class="sysinfo-item"><span class="sysinfo-label">In state for</span><span class="sysinfo-value" id="sys-state-elapsed">--</span></div>
+            <div class="sysinfo-item"><span class="sysinfo-label">Next irrigation</span><span class="sysinfo-value" id="sys-next-irrig">--</span></div>
             <div class="sysinfo-item"><span class="sysinfo-label">Uptime</span><span class="sysinfo-value" id="sys-uptime">--</span></div>
-            <div class="sysinfo-item"><span class="sysinfo-label">Stato FSM</span><span class="sysinfo-value" id="sys-state">--</span></div>
-            <div class="sysinfo-item"><span class="sysinfo-label">In stato da</span><span class="sysinfo-value" id="sys-state-elapsed">--</span></div>
-            <div class="sysinfo-item"><span class="sysinfo-label">Prossima irrigazione</span><span class="sysinfo-value" id="sys-next-irrig">--</span></div>
-            <div class="sysinfo-item"><span class="sysinfo-label">Intervallo sensori</span><span class="sysinfo-value" id="sys-interval">--</span></div>
-            <div class="sysinfo-item"><span class="sysinfo-label">Connessione</span><span class="sysinfo-value" id="sys-conn" style="color:#2ecc71">OK</span></div>
+            <div class="sysinfo-item"><span class="sysinfo-label">Sensor interval</span><span class="sysinfo-value" id="sys-interval">--</span></div>
+            <div class="sysinfo-item"><span class="sysinfo-label">Connection</span><span class="sysinfo-value sysinfo-conn" id="sys-conn">OK</span></div>
         </div>
 
+        <!-- CONFIGURATION GRID -->
         <div class="settings-grid">
+
+            <!-- col 1: thresholds -->
             <div class="settings-section">
-                <h3>Soglie pH / EC</h3>
+                <h3>pH / EC thresholds</h3>
                 <div class="setting-row"><label>pH min</label><input type="number" step="0.1" id="cfg-ph-min" value="5.5"></div>
                 <div class="setting-row"><label>pH max</label><input type="number" step="0.1" id="cfg-ph-max" value="6.5"></div>
                 <div class="setting-row"><label>EC min (mS/cm)</label><input type="number" step="0.1" id="cfg-ec-min" value="1.0"></div>
                 <div class="setting-row"><label>EC max (mS/cm)</label><input type="number" step="0.1" id="cfg-ec-max" value="2.0"></div>
-                <div class="setting-row"><label>Intervallo sensori (s)</label><input type="number" step="1" id="cfg-interval" value="30"></div>
-                <button class="btn btn-save" onclick="saveConfig()">Salva configurazione</button>
+                <div class="setting-row"><label>Sensor interval (s)</label><input type="number" step="1" id="cfg-interval" value="30"></div>
+                <button class="btn btn-save" onclick="saveThresholds()">Save thresholds</button>
             </div>
 
+            <!-- calibrazione EC (2 punti) -->
             <div class="settings-section">
-                <h3>Schedule irrigazione</h3>
-                <div class="schedule-hours" id="schedule-hours"></div>
+                <h3>Calibrazione EC</h3>
+                <p class="setting-hint">Conversione lineare a 2 punti: misura la tensione del sensore in soluzioni a EC nota.</p>
+                <div class="setting-row"><label>V a 0 mS/cm</label><input type="number" step="0.01" id="cfg-ec-cal-v0" value="0"></div>
+                <div class="setting-row"><label>V di riferimento</label><input type="number" step="0.01" id="cfg-ec-cal-vref" value="2.5"></div>
+                <div class="setting-row"><label>mS/cm a V riferimento</label><input type="number" step="0.01" min="0" id="cfg-ec-cal-ref" value="1.5"></div>
+                <button class="btn btn-save" onclick="saveEcCalibration()">Save calibrazione EC</button>
             </div>
-        </div>`;
-}
+
+            <!-- col 2: cycle timings -->
+            <div class="settings-section">
+                <h3>Cycle timings</h3>
+                <div class="setting-row"><label>Irrigation (s)</label><input type="number" step="1" min="10" id="cfg-irrigation-sec" value="180"></div>
+                <div class="setting-row"><label>Mixing (s)</label><input type="number" step="1" min="10" id="cfg-mixing-sec" value="300"></div>
+                <div class="setting-row"><label>Dosing (s)</label><input type="number" step="1" min="1" id="cfg-dosing-sec" value="10"></div>
+                <div class="setting-row"><label>Recirculation (s)</label><input type="number" step="1" min="10" id="cfg-recirculation-sec" value="120"></div>
+                <div class="setting-row"><label>Refill timeout (s)</label><input type="number" step="1" min="10" id="cfg-refill-timeout-sec" value="120"></div>
+                <div class="setting-row"><label>Drain wait (s)</label><input type="number" step="1" min="10" id="cfg-drain-wait-sec" value="300"></div>
+                <button class="btn btn-save" onclick="saveTimings()">Save timings</button>
+            </div>
+
+            <!-- col 3: livello vasca (ultrasuoni) -->
+            <div class="settings-section">
+                <h3>Livello vasca (ultrasuoni)</h3>
+                <div class="setting-row">
+                    <label>Sensore attivo</label>
+                    <input type="checkbox" id="cfg-level-enabled">
+                </div>
+                <div class="setting-row"><label>Refill se distanza ≥ (cm)</label><input type="number" step="0.5" min="0" id="cfg-refill-distance" value="25"></div>
+                <div class="setting-row"><label>Pieno se distanza ≤ (cm)</label><input type="number" step="0.5" min="0" id="cfg-full-distance" value="10"></div>
+                <div class="setting-row"><label>Vasca vuota a (cm)</label><input type="number" step="0.5" min="0" id="cfg-tank-empty" value="30"></div>
+                <div class="setting-row"><label>Vasca piena a (cm)</label><input type="number" step="0.5" min="0" id="cfg-tank-full" value="8"></div>
+                <div class="setting-row"><label>Campioni mediana</label><input type="number" step="1" min="1" id="cfg-level-median" value="3"></div>
+                <p class="setting-hint">La distanza cresce quando la vasca si svuota: refill &gt; pieno, vuota &gt; piena.</p>
+                <button class="btn btn-save" onclick="saveLevelSensor()">Save livello vasca</button>
+            </div>
+
+            <!-- schedule -->
+            <div class="settings-section">
+                <h3>Irrigation schedule</h3>
+                <p class="setting-hint">Click hours to toggle them on / off</p>
+                <div class="schedule-hours" id="schedule-hours"></div>
+                <button class="btn btn-save" onclick="saveSchedule()">Save schedule</button>
+            </div>
+
+            <!-- data export -->
+            <div class="settings-section">
+                <h3>Data export</h3>
+                <div class="settings-export-row">
+                    <div class="export-range-row">
+                        <span class="export-label">Period:</span>
+                        <button class="btn-range" data-days="1">1 day</button>
+                        <button class="btn-range" data-days="7">7 days</button>
+                        <button class="btn-range active" data-days="14">14 days</button>
+                        <button class="btn-range" data-days="30">1 month</button>
+                        <button class="btn-range" data-days="90">3 months</button>
+                        <button class="btn-range" data-days="365">1 year</button>
+                    </div>
+                    <div class="export-range-row">
+                        <span class="export-label">Resolution:</span>
+                        <button class="btn-aggr" data-aggr="1m">1 min</button>
+                        <button class="btn-aggr active" data-aggr="5m">5 min</button>
+                        <button class="btn-aggr" data-aggr="15m">15 min</button>
+                        <button class="btn-aggr" data-aggr="1h">1 h</button>
+                        <button class="btn-aggr" data-aggr="6h">6 h</button>
+                    </div>
+                    <div class="export-actions">
+                        <button class="btn btn-save" onclick="exportFullCSV()">Export full CSV</button>
+                        <p class="export-hint">Sensors, FSM state, dosing events and liquid refills.</p>
+                    </div>
+                </div>
+            </div>
+
+        <!-- FSM HISTORY — inside config grid, full width -->
+        <div class="settings-history-section">
+            <div class="settings-history-header">
+                <span class="settings-history-title">FSM history</span>
+                <span class="settings-history-sub">Last 7 days · long IDLE periods filtered</span>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table fsm-table">
+                    <thead><tr>
+                        <th>Timestamp</th><th>State</th><th>Duration</th>
+                    </tr></thead>
+                    <tbody id="fsm-tbody"></tbody>
+                </table>
+            </div>
+            <div class="pagination" id="fsm-pagination"></div>
+        </div>
+            </div>
+`;}
 
 async function loadSystemStatus() {
     try {
@@ -798,11 +1278,24 @@ async function loadSystemStatus() {
 
         const el = (id) => document.getElementById(id);
 
+        // Timer stato: ripristina dal server (elapsed noto, si sincronizza)
+        if (data.state) {
+            const statusEl = el('system-status');
+            if (statusEl) { statusEl.textContent = data.state; statusEl.className = 'status-value ' + data.state; }
+            initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
+        }
+
         // Uptime
         const hrs = Math.floor(data.uptime_sec / 3600);
         const mins = Math.floor((data.uptime_sec % 3600) / 60);
         if (el('sys-uptime')) el('sys-uptime').textContent = `${hrs}h ${mins}m`;
         if (el('sys-state')) el('sys-state').textContent = data.state;
+        // Sincronizza stato pulsanti con lo stato FSM reale (es. dopo reload pagina)
+        updateActionButtons(data.state);
+        // Riconcilia anche la barra pompe dalla stessa fonte autorevole: prima la
+        // barra si aggiornava SOLO su evento socket pump_status, quindi un evento
+        // perso la lasciava bloccata (es. "Irrigazione" accesa a sistema IDLE).
+        if (data.pumps) updatePumpStatus(data.pumps);
         if (el('sys-state-elapsed')) {
             const eSec = data.state_elapsed_sec;
             el('sys-state-elapsed').textContent = eSec > 60 ? `${Math.floor(eSec / 60)}m ${eSec % 60}s` : `${eSec}s`;
@@ -827,43 +1320,888 @@ async function loadSystemStatus() {
         }
         if (el('cfg-interval')) el('cfg-interval').value = data.sensor_interval;
 
-        // Schedule hours visualization
+        // Timings
+        if (data.timings) {
+            if (el('cfg-irrigation-sec'))   el('cfg-irrigation-sec').value   = data.timings.irrigation_sec;
+            if (el('cfg-mixing-sec'))        el('cfg-mixing-sec').value        = data.timings.mixing_sec;
+            if (el('cfg-dosing-sec'))        el('cfg-dosing-sec').value        = data.timings.dosing_sec;
+            if (el('cfg-recirculation-sec')) el('cfg-recirculation-sec').value = data.timings.recirculation_sec;
+            if (el('cfg-refill-timeout-sec') && data.timings.refill_timeout_sec != null) el('cfg-refill-timeout-sec').value = data.timings.refill_timeout_sec;
+            if (el('cfg-drain-wait-sec')     && data.timings.drain_wait_sec     != null) el('cfg-drain-wait-sec').value     = data.timings.drain_wait_sec;
+        }
+
+        // Calibrazione EC
+        if (data.ec_calibration) {
+            const ec = data.ec_calibration;
+            if (el('cfg-ec-cal-v0')   && ec.voltage_zero != null) el('cfg-ec-cal-v0').value   = ec.voltage_zero;
+            if (el('cfg-ec-cal-vref') && ec.voltage_ref  != null) el('cfg-ec-cal-vref').value = ec.voltage_ref;
+            if (el('cfg-ec-cal-ref')  && ec.ec_ref_ms    != null) el('cfg-ec-cal-ref').value  = ec.ec_ref_ms;
+        }
+
+        // Livello vasca (ultrasuoni)
+        if (data.level_sensor) {
+            const ls = data.level_sensor;
+            if (el('cfg-level-enabled'))  el('cfg-level-enabled').checked = !!ls.enabled;
+            if (el('cfg-refill-distance')) el('cfg-refill-distance').value = ls.refill_distance_cm;
+            if (el('cfg-full-distance'))   el('cfg-full-distance').value   = ls.full_distance_cm;
+            if (el('cfg-tank-empty'))      el('cfg-tank-empty').value      = ls.tank_empty_cm;
+            if (el('cfg-tank-full'))       el('cfg-tank-full').value       = ls.tank_full_cm;
+            if (el('cfg-level-median'))    el('cfg-level-median').value    = ls.median_samples;
+        }
+
+        // Schedule hours — chip cliccabili
         const container = el('schedule-hours');
         if (container && data.watering_hours) {
-            container.innerHTML = '';
-            for (let h = 0; h < 24; h++) {
-                const chip = document.createElement('div');
-                chip.className = 'hour-chip';
-                chip.textContent = h;
-                if (data.watering_hours.includes(h)) chip.classList.add('hour-active');
-                container.appendChild(chip);
-            }
+            _scheduleHours = new Set(data.watering_hours);
+            renderScheduleChips(container, data.watering_hours);
+        }
+
+        bindExportButtons();
+
+        // FSM history table (now lives in System tab). Fetch solo quando il tab System
+        // è attivo: il refresh leggero di stato gira ogni 7s su tutte le tab e non deve
+        // trascinarsi dietro una query storica inutile fuori dal tab System.
+        const fsmTbody = el('fsm-tbody');
+        const _settingsActive = (el('tab-settings') || {}).classList?.contains('active');
+        if (fsmTbody && _settingsActive) {
+            const fsmRaw = await fetchFsmHistory(7);
+            fsmData = (fsmRaw || [])
+                .filter(r => !(r.state === 'IDLE' && r.duration_min !== null && r.duration_min > 60))
+                .map(r => ({
+                    ts:       r.ts,
+                    state:    FSM_STATES_BY_NAME[r.state] || { name: r.state },
+                    duration: r.duration_min !== null ? String(r.duration_min) : '--',
+                }));
+            fsmPage = 0;
+            renderFSMTable();
         }
     } catch (e) {
         console.log('System status fetch error:', e.message);
     }
 }
 
-async function saveConfig() {
-    const el = (id) => document.getElementById(id);
-    const params = new URLSearchParams({
-        ph_min: el('cfg-ph-min')?.value || '',
-        ph_max: el('cfg-ph-max')?.value || '',
-        ec_min: el('cfg-ec-min')?.value || '',
-        ec_max: el('cfg-ec-max')?.value || '',
-        sensor_interval: el('cfg-interval')?.value || '',
-    });
+/* ── helpers save ──────────────────────────────────────────────── */
+let _scheduleHours = new Set();
+
+function renderScheduleChips(container, activeHours) {
+    container.innerHTML = '';
+    for (let h = 0; h < 24; h++) {
+        const chip = document.createElement('div');
+        chip.className = 'hour-chip' + (_scheduleHours.has(h) ? ' hour-active' : '');
+        chip.textContent = String(h).padStart(2, '0');
+        chip.title = `${String(h).padStart(2,'0')}:00`;
+        chip.addEventListener('click', () => {
+            if (_scheduleHours.has(h)) {
+                _scheduleHours.delete(h);
+                chip.classList.remove('hour-active');
+            } else {
+                _scheduleHours.add(h);
+                chip.classList.add('hour-active');
+            }
+        });
+        container.appendChild(chip);
+    }
+}
+
+async function _postConfig(params, label) {
     try {
         const resp = await fetch(`http://${window.location.host}/api/config/update?${params}`);
         const data = await resp.json();
         if (data.status === 'ok') {
-            alert('Configurazione salvata!');
+            showToast(`${label} salvato ✓`);
             loadSystemStatus();
         } else {
-            alert('Errore: ' + (data.message || 'sconosciuto'));
+            showToast(`Error: ${data.message || 'sconosciuto'}`, true);
         }
     } catch (e) {
-        alert('Errore di connessione: ' + e.message);
+        showToast(`Error connessione: ${e.message}`, true);
+    }
+}
+
+function showToast(msg, isError = false) {
+    let t = document.getElementById('cfg-toast');
+    if (!t) {
+        t = document.createElement('div');
+        t.id = 'cfg-toast';
+        document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.className = 'cfg-toast' + (isError ? ' cfg-toast-error' : '');
+    t.style.opacity = '1';
+    clearTimeout(t._hide);
+    t._hide = setTimeout(() => { t.style.opacity = '0'; }, 2500);
+}
+
+async function saveThresholds() {
+    const el = (id) => document.getElementById(id);
+    _postConfig(new URLSearchParams({
+        ph_min:          el('cfg-ph-min')?.value || '',
+        ph_max:          el('cfg-ph-max')?.value || '',
+        ec_min:          el('cfg-ec-min')?.value || '',
+        ec_max:          el('cfg-ec-max')?.value || '',
+        sensor_interval: el('cfg-interval')?.value || '',
+    }), 'Soglie');
+}
+
+async function saveTimings() {
+    const el = (id) => document.getElementById(id);
+    _postConfig(new URLSearchParams({
+        irrigation_sec:    el('cfg-irrigation-sec')?.value   || '',
+        mixing_sec:        el('cfg-mixing-sec')?.value       || '',
+        dosing_sec:        el('cfg-dosing-sec')?.value       || '',
+        recirculation_sec: el('cfg-recirculation-sec')?.value || '',
+        refill_timeout_sec: el('cfg-refill-timeout-sec')?.value || '',
+        drain_wait_sec:     el('cfg-drain-wait-sec')?.value     || '',
+    }), 'Tempi ciclo');
+}
+
+async function saveEcCalibration() {
+    const el = (id) => document.getElementById(id);
+    _postConfig(new URLSearchParams({
+        ec_cal_v0:     el('cfg-ec-cal-v0')?.value   || '',
+        ec_cal_vref:   el('cfg-ec-cal-vref')?.value || '',
+        ec_cal_ref_ms: el('cfg-ec-cal-ref')?.value  || '',
+    }), 'Calibrazione EC');
+}
+
+async function saveSchedule() {
+    const hours = [..._scheduleHours].sort((a, b) => a - b).join(',');
+    _postConfig(new URLSearchParams({ watering_hours: hours }), 'Schedule');
+}
+
+async function saveLevelSensor() {
+    const el = (id) => document.getElementById(id);
+    _postConfig(new URLSearchParams({
+        level_enabled:        el('cfg-level-enabled')?.checked ? '1' : '0',
+        refill_distance_cm:   el('cfg-refill-distance')?.value || '',
+        full_distance_cm:     el('cfg-full-distance')?.value   || '',
+        tank_empty_cm:        el('cfg-tank-empty')?.value      || '',
+        tank_full_cm:         el('cfg-tank-full')?.value       || '',
+        level_median_samples: el('cfg-level-median')?.value    || '',
+    }), 'Livello vasca');
+}
+
+/* ================================================================
+ *  CSV EXPORT (pagina System)
+ * ================================================================ */
+
+let _exportDays = 14;
+let _exportAggr = "5m";
+
+function bindExportButtons() {
+    document.querySelectorAll('.btn-range').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('.btn-range').forEach(x => x.classList.remove('active'));
+            b.classList.add('active');
+            _exportDays = parseInt(b.dataset.days);
+        };
+    });
+    document.querySelectorAll('.btn-aggr').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('.btn-aggr').forEach(x => x.classList.remove('active'));
+            b.classList.add('active');
+            _exportAggr = b.dataset.aggr;
+        };
+    });
+}
+
+async function exportFullCSV() {
+    const btn = event && event.target ? event.target : null;
+    const orig = btn ? btn.textContent : null;
+    try {
+        if (btn) { btn.disabled = true; btn.textContent = 'Esportazione in corso...'; }
+        const resp = await fetch(`http://${window.location.host}/api/export_csv/${_exportDays}/${_exportAggr}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        let csv = await resp.text();
+        // WebUI serializza le stringhe come JSON: le de-serializza se necessario
+        if (csv.startsWith('"') && csv.endsWith('"')) { try { csv = JSON.parse(csv); } catch(_) {} }
+        if (csv.startsWith('error,')) throw new Error(csv.slice(6));
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const today = new Date().toISOString().slice(0, 10);
+        a.href = url;
+        a.download = `idroponica_full_${_exportDays}d_${today}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    } catch (e) {
+        showToast(`Export fallito: ${e.message}`, true);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+}
+
+/* ================================================================
+ *  LIQUIDI — Fase 1 (configurazione bottiglie + test pompe)
+ * ================================================================ */
+
+let _liquidsState = null;
+
+async function fetchLiquids() {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/liquids`);
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        if (data.error) return null;
+        return data;
+    } catch (e) {
+        console.log('Liquids fetch error:', e.message);
+        return null;
+    }
+}
+
+async function loadLiquids() {
+    _liquidsState = await fetchLiquids();
+    renderLiquidsCards();
+    if (_liquidsState) {
+        const tankInput = document.getElementById('liq-tank-volume');
+        if (tankInput) tankInput.value = _liquidsState.tank_volume_l;
+        const hint = document.getElementById('liq-tank-hint');
+        if (hint) {
+            hint.textContent = _liquidsState.tank_calibrated_l
+                ? `Calibrato: ${_liquidsState.tank_calibrated_l} L`
+                : 'Valore nominale, calibrare misurando con secchio graduato';
+        }
+    }
+}
+
+function renderLiquidsCards() {
+    const root = document.getElementById('liquids-cards');
+    if (!root) return;
+    if (!_liquidsState || !_liquidsState.bottles) {
+        root.innerHTML = '<div class="liquids-empty">Caricamento bottiglie...</div>';
+        return;
+    }
+    const bottles = _liquidsState.bottles;
+    const ids = Object.keys(bottles);
+    root.innerHTML = ids.map(id => buildBottleCardHTML(id, bottles[id])).join('');
+}
+
+function buildBottleCardHTML(id, b) {
+    const lvl = b.level_pct != null ? b.level_pct : 0;
+    const lvlClass = lvl < 15 ? 'liquids-bar-critical'
+                   : lvl < 35 ? 'liquids-bar-warn'
+                   : 'liquids-bar-ok';
+    const conc = b.concentration_g_l_estimated != null
+        ? `${b.concentration_g_l_estimated} g/L`
+        : '—';
+    const concBadge = b.concentration_source === 'theoretical' ? 'badge-theo'
+                    : b.concentration_source === 'measured'    ? 'badge-meas'
+                    : 'badge-emp';
+    const concLabel = b.concentration_source === 'theoretical' ? 'teorico'
+                    : b.concentration_source === 'measured'    ? 'misurato'
+                    : 'empirico';
+    const pumpBadge = b.pump_flow_source === 'calibrated' ? 'badge-meas' : 'badge-theo';
+    const pumpLabel = b.pump_flow_source === 'calibrated' ? 'calibrato' : 'default';
+    const autonomy = b.autonomy
+        ? `${b.autonomy.days_remaining} gg (consumo ~${b.autonomy.avg_ml_per_day} ml/d)`
+        : '—';
+    const lastRefill = b.last_refill_ts
+        ? fmtTs(b.last_refill_ts)
+        : 'mai registrato';
+
+    return `
+        <div class="liquids-card" data-bid="${id}">
+            <div class="liquids-card-header">
+                <span class="liquids-card-title">${b.name}</span>
+                <span class="liquids-card-pump">pompa: ${b.pump_name}</span>
+            </div>
+            <div class="liquids-card-product">${b.product}</div>
+
+            <div class="liquids-level-wrap">
+                <div class="liquids-level-bar">
+                    <div class="liquids-level-fill ${lvlClass}" style="width:${lvl}%"></div>
+                </div>
+                <div class="liquids-level-text">
+                    <span class="liquids-level-pct">${lvl.toFixed(1)}%</span>
+                    <span class="liquids-level-ml">${(b.current_level_ml ?? 0).toFixed(0)} / ${(b.bottle_volume_ml ?? 0).toFixed(0)} ml</span>
+                </div>
+            </div>
+
+            <div class="liquids-info-grid">
+                <div class="liquids-info-row">
+                    <span class="liquids-info-k">Concentrazione</span>
+                    <span class="liquids-info-v">${conc} <span class="badge ${concBadge}">${concLabel}</span></span>
+                </div>
+                <div class="liquids-info-row">
+                    <span class="liquids-info-k">Portata pompa</span>
+                    <span class="liquids-info-v">${(b.pump_flow_ml_min ?? 0).toFixed(2)} ml/min <span class="badge ${pumpBadge}">${pumpLabel}</span></span>
+                </div>
+                <div class="liquids-info-row">
+                    <span class="liquids-info-k">Ultimo rabbocco</span>
+                    <span class="liquids-info-v">${lastRefill}</span>
+                </div>
+                <div class="liquids-info-row">
+                    <span class="liquids-info-k">Autonomia stimata</span>
+                    <span class="liquids-info-v">${autonomy}</span>
+                </div>
+            </div>
+
+            <details class="liquids-config">
+                <summary>Configuration</summary>
+                <div class="liquids-config-grid">
+                    <label>Volume bottiglia (ml)
+                        <input type="number" step="1" min="0" data-fld="bottle_volume_ml" value="${b.bottle_volume_ml ?? ''}">
+                    </label>
+                    <label>Prodotto puro
+                        <input type="number" step="0.1" min="0" data-fld="pure_amount" value="${b.pure_amount ?? ''}">
+                    </label>
+                    <label>Unità
+                        <select data-fld="pure_unit">
+                            ${['ml', 'g', 'cc', 'misurini'].map(u => `<option value="${u}" ${b.pure_unit === u ? 'selected' : ''}>${u}</option>`).join('')}
+                        </select>
+                    </label>
+                    <label>Acqua aggiunta (ml)
+                        <input type="number" step="1" min="0" data-fld="water_added_ml" value="${b.water_added_ml ?? ''}">
+                    </label>
+                    <label>Densità (g/ml, liquidi)
+                        <input type="number" step="0.001" min="0" data-fld="density_g_ml" value="${b.density_g_ml ?? ''}">
+                    </label>
+                    <label>Peso 1 misurino (g)
+                        <input type="number" step="0.01" min="0" data-fld="scoop_grams" value="${b.scoop_grams ?? ''}" placeholder="se hai una bilancia">
+                    </label>
+                    <label>Portata pompa (ml/min)
+                        <input type="number" step="0.01" min="0" data-fld="pump_flow_ml_min" value="${b.pump_flow_ml_min ?? ''}">
+                    </label>
+                    <label>Livello attuale (ml)
+                        <input type="number" step="1" min="0" data-fld="current_level_ml" value="${(b.current_level_ml ?? 0).toFixed(0)}">
+                    </label>
+                </div>
+                <div class="liquids-config-actions">
+                    <button class="btn btn-save liquids-btn-sm" onclick="saveBottleConfig('${id}')">Save configurazione</button>
+                    <button class="btn btn-dose liquids-btn-sm" onclick="recordBottleRefill('${id}')">Registra rabbocco (Level = pieno)</button>
+                </div>
+            </details>
+
+            <div class="liquids-tests">
+                <span class="liquids-tests-label">Pump test (calibrazione portata):</span>
+                <button class="btn btn-dose liquids-btn-test" onclick="pumpTest('${b.pump_name}', 5)">5s</button>
+                <button class="btn btn-dose liquids-btn-test" onclick="pumpTest('${b.pump_name}', 10)">10s</button>
+                <button class="btn btn-dose liquids-btn-test" onclick="pumpTest('${b.pump_name}', 30)">30s</button>
+                <span class="liquids-test-status" id="liq-test-${id}-status"></span>
+            </div>
+            <div class="liquids-calib" id="liq-calib-${id}" style="display:none">
+                <span>Quanti ml hai raccolto?</span>
+                <input type="number" step="0.1" min="0" id="liq-calib-${id}-ml" placeholder="ml">
+                <button class="btn btn-save liquids-btn-sm" onclick="submitPumpCalib('${b.pump_name}', '${id}')">Save calibrazione</button>
+                <button class="btn liquids-btn-sm" onclick="cancelPumpCalib('${id}')">Annulla</button>
+            </div>
+        </div>`;
+}
+
+async function saveBottleConfig(bottleId) {
+    const card = document.querySelector(`.liquids-card[data-bid="${bottleId}"]`);
+    if (!card) return;
+    const fields = {};
+    const params = new URLSearchParams();
+    card.querySelectorAll('[data-fld]').forEach(el => {
+        const key = el.dataset.fld;
+        let val = el.value;
+        if (el.tagName === 'INPUT' && el.type === 'number') {
+            val = val === '' ? null : parseFloat(val);
+        }
+        fields[key] = val;
+        // Invia anche come query param (pattern affidabile per App Lab WebUI)
+        if (val !== null && val !== '' && val !== undefined) {
+            params.append(key, val);
+        }
+    });
+    try {
+        const url = `http://${window.location.host}/api/liquids/config/${bottleId}?${params.toString()}`;
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(fields),
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            await loadLiquids();
+        } else {
+            showToast('Save error: ' + (data.message || 'unknown'), true);
+        }
+    } catch (e) {
+        showToast('Connection error: ' + e.message, true);
+    }
+}
+
+async function recordBottleRefill(bottleId) {
+    if (!confirm('Confermi rabbocco? Il Level tornerà al valore massimo della bottiglia.')) return;
+    const card = document.querySelector(`.liquids-card[data-bid="${bottleId}"]`);
+    const fields = {};
+    if (card) {
+        card.querySelectorAll('[data-fld]').forEach(el => {
+            const key = el.dataset.fld;
+            let val = el.value;
+            if (el.tagName === 'INPUT' && el.type === 'number') {
+                val = val === '' ? null : parseFloat(val);
+            }
+            fields[key] = val;
+        });
+    }
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/liquids/refill/${bottleId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(fields),
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            await loadLiquids();
+            // Aggiorna anche la tabella legacy refills
+            loadDosaggiTab();
+        } else {
+            showToast('Error: ' + (data.message || 'unknown'), true);
+        }
+    } catch (e) {
+        showToast('Connection error: ' + e.message, true);
+    }
+}
+
+async function pumpTest(pumpName, durationSec) {
+    const bid = pumpName === 'ph_down' ? 'ph_down' : 'nutrients';
+    const statusEl = document.getElementById(`liq-test-${bid}-status`);
+    const calibEl  = document.getElementById(`liq-calib-${bid}`);
+    if (statusEl) {
+        statusEl.textContent = `Test in corso: ${durationSec}s — metti cilindro graduato sotto il tubo!`;
+        statusEl.className = 'liquids-test-status pending';
+    }
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/liquids/pump_test/${pumpName}/${durationSec}`, {
+            method: 'POST'
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            // Aspetta la fine del test, poi mostra form per inserire ml misurati
+            setTimeout(() => {
+                if (statusEl) {
+                    statusEl.textContent = `Test ${durationSec}s completato. Inserisci ml raccolti:`;
+                    statusEl.className = 'liquids-test-status ok';
+                }
+                if (calibEl) {
+                    calibEl.style.display = 'flex';
+                    calibEl.dataset.duration = durationSec;
+                }
+            }, (durationSec + 1) * 1000);
+        } else {
+            if (statusEl) {
+                statusEl.textContent = 'Error: ' + (data.message || 'sconosciuto');
+                statusEl.className = 'liquids-test-status err';
+            }
+        }
+    } catch (e) {
+        if (statusEl) {
+            statusEl.textContent = 'Error connessione: ' + e.message;
+            statusEl.className = 'liquids-test-status err';
+        }
+    }
+}
+
+async function submitPumpCalib(pumpName, bottleId) {
+    const calibEl = document.getElementById(`liq-calib-${bottleId}`);
+    const input   = document.getElementById(`liq-calib-${bottleId}-ml`);
+    if (!input || !calibEl) return;
+    const ml  = parseFloat(input.value);
+    const dur = parseFloat(calibEl.dataset.duration || '0');
+    if (!ml || ml <= 0 || !dur) {
+        showToast('Please enter a valid ml value.', true);
+        return;
+    }
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/liquids/pump_calibrate/${pumpName}/${dur}/${ml}`, {
+            method: 'POST'
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            calibEl.style.display = 'none';
+            input.value = '';
+            await loadLiquids();
+        } else {
+            showToast('Error: ' + (data.message || 'unknown'), true);
+        }
+    } catch (e) {
+        showToast('Connection error: ' + e.message, true);
+    }
+}
+
+function cancelPumpCalib(bottleId) {
+    const calibEl = document.getElementById(`liq-calib-${bottleId}`);
+    const input   = document.getElementById(`liq-calib-${bottleId}-ml`);
+    if (calibEl) calibEl.style.display = 'none';
+    if (input) input.value = '';
+}
+
+/* ================================================================
+ *  FASE 2 — PID + Consumi (UI)
+ * ================================================================ */
+
+let _pidStatus = null;
+const _consumptionCharts = { ph_down: null, nutrients: null };
+let _consumptionDays = 30;
+let _consumptionData = { ph_down: null, nutrients: null };
+
+async function loadPidStatus() {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/pid/status`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            _pidStatus = data.pid;
+            renderPidCards();
+        }
+    } catch (e) {
+        console.log('PID status fetch error:', e.message);
+    }
+}
+
+function renderPidCards() {
+    const root = document.getElementById('pid-cards');
+    if (!root || !_pidStatus) return;
+
+    // Master badge & checkboxes
+    const badge = document.getElementById('pid-master-badge');
+    if (badge) {
+        if (_pidStatus.enabled) {
+            badge.className = 'badge badge-meas';
+            badge.textContent = 'ATTIVO';
+        } else {
+            badge.className = 'badge badge-warn';
+            badge.textContent = 'DRY-RUN';
+        }
+    }
+    const cbEnabled = document.getElementById('pid-enabled-cb');
+    if (cbEnabled) cbEnabled.checked = !!_pidStatus.enabled;
+    const cbUltra = document.getElementById('pid-ultra-cb');
+    if (cbUltra) cbUltra.checked = !!_pidStatus.ultra_conservative;
+
+    // Card pH + EC affiancate
+    root.innerHTML = ['ph', 'ec'].map(k => buildPidCardHTML(k, _pidStatus[k] || {},
+                                                            _pidStatus.setpoints || {})).join('');
+}
+
+function buildPidCardHTML(kind, loop, setpoints) {
+    const params  = loop.params      || {};
+    const rawP    = loop.raw_params  || {};
+    const st      = loop.state       || {};
+    const isPh    = kind === 'ph';
+    const sp      = setpoints[kind];
+    const unit    = isPh ? '' : ' mS/cm';
+    const inLock  = !!st.in_lockout;
+    const lockBadge = inLock
+        ? '<span class="badge badge-err">LOCKOUT</span>'
+        : '<span class="badge badge-meas">OK</span>';
+    const noisyBadge = (st.noisy_count > 0)
+        ? `<span class="badge badge-warn">σ rumoroso (${st.noisy_count})</span>`
+        : '';
+    const ineffBadge = (st.ineffective_count > 0)
+        ? `<span class="badge badge-warn">${st.ineffective_count} cicli inefficaci</span>`
+        : '';
+    const errVal  = (st.last_error != null) ? st.last_error.toFixed(3) : '–';
+    const uVal    = (st.last_u_ml != null) ? st.last_u_ml.toFixed(2) + ' ml' : '–';
+    const intVal  = (st.integral != null)   ? st.integral.toFixed(3) : '–';
+    const hourVal = (st.hourly_dispensed_ml != null)
+                    ? st.hourly_dispensed_ml.toFixed(2) + ' / ' +
+                      (params.dose_max_per_hour_ml || 0).toFixed(1) + ' ml'
+                    : '–';
+    return `
+    <div class="pid-card" data-loop="${kind}">
+        <div class="pid-card-header">
+            <span class="pid-card-title">${isPh ? 'pH' : 'EC'} loop</span>
+            ${lockBadge}
+            ${noisyBadge}
+            ${ineffBadge}
+        </div>
+        <div class="pid-card-grid">
+            <div class="pid-info-row"><span>Setpoint</span><b>${sp != null ? sp.toFixed(2) + unit : '–'}</b></div>
+            <div class="pid-info-row"><span>Ultimo errore</span><b>${errVal}</b></div>
+            <div class="pid-info-row"><span>Output (u)</span><b>${uVal}</b></div>
+            <div class="pid-info-row"><span>Integratore</span><b>${intVal}</b></div>
+            <div class="pid-info-row"><span>Dispensato 1h</span><b>${hourVal}</b></div>
+            <div class="pid-info-row"><span>σ ultima lettura</span><b>${st.last_sigma != null ? st.last_sigma.toFixed(3) : '–'}</b></div>
+        </div>
+        <details class="pid-params">
+            <summary>Parametri (effettivi: ${rawP.kp != params.kp ? 'ultra-conservativi' : 'nominali'})</summary>
+            <div class="pid-params-grid">
+                <label>Kp <input type="number" step="0.01" min="0" data-pid="${kind}" data-fld="kp" value="${rawP.kp ?? ''}"></label>
+                <label>Ki <input type="number" step="0.001" min="0" data-pid="${kind}" data-fld="ki" value="${rawP.ki ?? ''}"></label>
+                <label>Kd <input type="number" step="0.01" min="0" data-pid="${kind}" data-fld="kd" value="${rawP.kd ?? ''}"></label>
+                <label>Deadband <input type="number" step="0.01" min="0" data-pid="${kind}" data-fld="deadband" value="${rawP.deadband ?? ''}"></label>
+                <label>Dose max/ciclo (ml) <input type="number" step="0.1" min="0" data-pid="${kind}" data-fld="dose_max_per_cycle_ml" value="${rawP.dose_max_per_cycle_ml ?? ''}"></label>
+                <label>Dose max/ora (ml) <input type="number" step="0.5" min="0" data-pid="${kind}" data-fld="dose_max_per_hour_ml" value="${rawP.dose_max_per_hour_ml ?? ''}"></label>
+                <label>Dose min (sec) <input type="number" step="1" min="1" data-pid="${kind}" data-fld="dose_min_sec" value="${rawP.dose_min_sec ?? ''}"></label>
+                <label>Dose max (sec) <input type="number" step="1" min="1" data-pid="${kind}" data-fld="dose_max_sec" value="${rawP.dose_max_sec ?? ''}"></label>
+            </div>
+            <button class="btn btn-save liquids-btn-sm" onclick="savePidParams('${kind}')">Save ${kind.toUpperCase()}</button>
+        </details>
+        <div class="pid-effective">
+            <small>Effettivi: kp=${params.kp ?? '–'}, ki=${params.ki ?? '–'}, dose_max=${params.dose_max_per_cycle_ml ?? '–'} ml</small>
+        </div>
+    </div>`;
+}
+
+async function togglePidEnabled() {
+    const cb = document.getElementById('pid-enabled-cb');
+    if (!cb) return;
+    const wantEnable = cb.checked;
+    if (wantEnable) {
+        const ok = confirm('Attivare il PID significa che le pompe verranno azionate AUTOMATICAMENTE.\n\n' +
+                           'Hai già calibrato volumetricamente le pompe? (Pump test 30s × 3, ml raccolti inseriti)\n\n' +
+                           'Premi OK per attivare, Annulla per restare in dry-run.');
+        if (!ok) {
+            cb.checked = false;
+            return;
+        }
+    }
+    await postPidConfig({ pid_enabled: wantEnable });
+}
+
+async function toggleUltraConservative() {
+    const cb = document.getElementById('pid-ultra-cb');
+    if (!cb) return;
+    await postPidConfig({ ultra_conservative: cb.checked });
+}
+
+async function savePidParams(kind) {
+    const root = document.getElementById('pid-cards');
+    if (!root) return;
+    const patch = {};
+    root.querySelectorAll(`[data-pid="${kind}"]`).forEach(el => {
+        const fld = el.dataset.fld;
+        const v = el.value;
+        if (v !== '' && v != null) {
+            patch[fld] = parseFloat(v);
+        }
+    });
+    await postPidConfig({ [kind]: patch });
+}
+
+async function resetPidLockouts() {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/pid/reset`);
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            await loadPidStatus();
+        }
+    } catch (e) {
+        showToast('Error reset PID: ' + e.message, true);
+    }
+}
+
+async function postPidConfig(body) {
+    // Appiattisce i campi nested (ph/ec) come ph_kp, ec_ki, ecc.
+    // necessario per il fallback query-params del framework App Lab WebUI.
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(body)) {
+        if (v !== null && v !== undefined && typeof v !== 'object') {
+            params.append(k, v);
+        } else if (typeof v === 'object' && v !== null) {
+            for (const [fld, val] of Object.entries(v)) {
+                if (val !== null && val !== undefined) {
+                    params.append(`${k}_${fld}`, val);
+                }
+            }
+        }
+    }
+    try {
+        const resp = await fetch(
+            `http://${window.location.host}/api/pid/config?${params.toString()}`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            }
+        );
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            _pidStatus = null;  // forza reload completo
+            await loadPidStatus();
+        } else {
+            showToast('Error: ' + (data.message || 'unknown'), true);
+        }
+    } catch (e) {
+        showToast('Connection error: ' + e.message, true);
+    }
+}
+
+function showPidAlert(msg) {
+    const root = document.getElementById('consumption-alerts');
+    if (!root) return;
+    const div = document.createElement('div');
+    const sev = (msg.type === 'ineffective_lockout' || msg.type === 'bottle_low')
+                ? 'consumption-alert-err' : 'consumption-alert-warn';
+    div.className = 'consumption-alert ' + sev;
+    div.textContent = `[${(msg.kind || '').toUpperCase()}] ${msg.message || msg.type || 'alert PID'}`;
+    root.prepend(div);
+    setTimeout(() => div.remove(), 30000);
+}
+
+/* ---------- Consumption charts (Chart.js) ---------- */
+
+async function fetchConsumption(bottleId, days) {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/liquids/consumption/${bottleId}/${days}`);
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        if (data.status !== 'ok' && data.error) return null;
+        return data;
+    } catch (e) {
+        console.log('Consumption fetch error:', e.message);
+        return null;
+    }
+}
+
+async function loadConsumptionCharts(days) {
+    _consumptionDays = days || _consumptionDays;
+    const [phD, nuD] = await Promise.all([
+        fetchConsumption('ph_down', _consumptionDays),
+        fetchConsumption('nutrients', _consumptionDays),
+    ]);
+    _consumptionData = { ph_down: phD, nutrients: nuD };
+    renderConsumptionChart('ph_down', phD);
+    renderConsumptionChart('nutrients', nuD);
+    renderConsumptionAlerts();
+}
+
+function renderConsumptionChart(bottleId, data) {
+    const canvas = document.getElementById(`cons-chart-${bottleId}`);
+    if (!canvas || !data) return;
+    if (typeof Chart === 'undefined') {
+        console.log('Chart.js non caricato, salto chart consumi');
+        return;
+    }
+    // Distruggi chart precedente
+    if (_consumptionCharts[bottleId]) {
+        try { _consumptionCharts[bottleId].destroy(); } catch (e) {}
+        _consumptionCharts[bottleId] = null;
+    }
+    const histLabels = (data.history || []).map(h => {
+        const d = new Date(h.ts);
+        return d.toISOString().slice(5, 10);
+    });
+    const histValues = (data.history || []).map(h => h.ml);
+    const forecast = data.forecast || [];
+    // Etichette per forecast: estrapola i giorni successivi all'ultimo storico
+    const lastTs = (data.history || []).length
+                 ? data.history[data.history.length - 1].ts
+                 : Date.now();
+    const forecastLabels = forecast.map(f => {
+        const d = new Date(lastTs + f.day_offset * 86400000);
+        return d.toISOString().slice(5, 10);
+    });
+    const forecastValues = forecast.map(f => f.ml);
+    const forecastLow    = forecast.map(f => f.ml_low);
+    const forecastHigh   = forecast.map(f => f.ml_high);
+    const allLabels = histLabels.concat(forecastLabels);
+    // Padding: il dataset storico riempie i primi N punti, poi null per forecast
+    const padBack = new Array(forecast.length).fill(null);
+    const padFront = new Array(histValues.length).fill(null);
+
+    _consumptionCharts[bottleId] = new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: allLabels,
+            datasets: [
+                {
+                    label: 'Consumo storico (ml/gg)',
+                    data: histValues.concat(padBack),
+                    borderColor: bottleId === 'ph_down' ? '#e07b39' : '#4caf7d',
+                    backgroundColor: bottleId === 'ph_down' ? 'rgba(224,123,57,0.12)' : 'rgba(76,175,125,0.12)',
+                    tension: 0.3,
+                    fill: false,
+                    pointRadius: 2,
+                },
+                {
+                    label: 'Forecast (ml/gg)',
+                    data: padFront.concat(forecastValues),
+                    borderColor: '#888',
+                    borderDash: [4, 4],
+                    fill: false,
+                    pointRadius: 1,
+                },
+                {
+                    label: 'Banda alta (+2σ)',
+                    data: padFront.concat(forecastHigh),
+                    borderColor: 'rgba(150,150,150,0.4)',
+                    borderDash: [2, 2],
+                    fill: '+1',
+                    backgroundColor: 'rgba(150,150,150,0.08)',
+                    pointRadius: 0,
+                },
+                {
+                    label: 'Banda bassa (-2σ)',
+                    data: padFront.concat(forecastLow),
+                    borderColor: 'rgba(150,150,150,0.4)',
+                    borderDash: [2, 2],
+                    fill: false,
+                    pointRadius: 0,
+                },
+            ],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+                y: { beginAtZero: true, title: { display: true, text: 'ml / giorno' } },
+            },
+            plugins: {
+                legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } },
+                tooltip: { mode: 'index', intersect: false },
+            },
+        },
+    });
+}
+
+function renderConsumptionAlerts() {
+    const root = document.getElementById('consumption-alerts');
+    if (!root) return;
+    // Mantieni eventuali pid_alert già aggiunti, aggiungi i nuovi solo se mancanti
+    // Strategia semplice: pulisci e ridisegna le anomalie/bottiglie basse.
+    const persistent = [];
+    ['ph_down', 'nutrients'].forEach(bid => {
+        const d = _consumptionData[bid];
+        if (!d) return;
+        const label = bid === 'ph_down' ? 'pH Down' : 'Nutrients';
+        if (d.anomaly && d.anomaly.anomaly) {
+            persistent.push({
+                cls: 'consumption-alert-warn',
+                text: `Consumo anomalo ${label}: oggi ${d.anomaly.today_ml} ml (z=${d.anomaly.z_score}, μ=${d.anomaly.mu_baseline}). Controlla sensori o perdite.`,
+            });
+        }
+        if (d.autonomy && d.autonomy.days_remaining != null && d.autonomy.days_remaining < 3) {
+            persistent.push({
+                cls: 'consumption-alert-err',
+                text: `Autonomia ${label}: ${d.autonomy.days_remaining} gg residui (min ${d.autonomy.days_low}). Rabbocco a breve.`,
+            });
+        }
+    });
+    // Filtra fuori i vecchi alert persistenti (li ridisegnamo); mantieni i pid_alert recenti
+    root.querySelectorAll('.consumption-alert-persist').forEach(el => el.remove());
+    persistent.forEach(p => {
+        const div = document.createElement('div');
+        div.className = `consumption-alert consumption-alert-persist ${p.cls}`;
+        div.textContent = p.text;
+        root.appendChild(div);
+    });
+}
+
+async function saveTankVolume() {
+    const inp = document.getElementById('liq-tank-volume');
+    if (!inp) return;
+    const v = parseFloat(inp.value);
+    if (!v || v <= 0) { showToast('Invalid volume', true); return; }
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/liquids/tank?volume_l=${v}`, {
+            method: 'GET'
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            await loadLiquids();
+        } else {
+            showToast('Error: ' + (data.message || 'unknown'), true);
+        }
+    } catch (e) {
+        showToast('Connection error: ' + e.message, true);
     }
 }
 
@@ -934,6 +2272,20 @@ async function refreshDoseSensors() {
             else if (!canDose) btnEc.title = 'Attendere stato IDLE e cooldown';
             else btnEc.title = '';
         }
+
+        // Hint visibile sul perché il dosaggio manuale è (eventualmente) bloccato:
+        // i pulsanti restano disabilitati per sicurezza fuori da IDLE, ma prima
+        // l'unico segnale era il tooltip — facile da non notare ("i pulsanti non
+        // rispondono"). Ora il motivo è sempre mostrato sotto i pulsanti.
+        const hintEl = el('dose-gate-hint');
+        if (hintEl) {
+            let hint = '';
+            if (!d.level)                      hint = '⚠ Livello acqua basso: dosaggio bloccato per sicurezza';
+            else if (d.fsm_state !== 'IDLE')   hint = `Dosaggio manuale disponibile solo a riposo — stato attuale: ${d.fsm_state}`;
+            else if (d.cooldown_remaining > 0) hint = `Cooldown dosaggio attivo: attendere ${d.cooldown_remaining}s`;
+            hintEl.textContent = hint;
+            hintEl.style.display = hint ? 'block' : 'none';
+        }
     } catch (e) {
         console.log('Dose sensor refresh error:', e.message);
     }
@@ -945,7 +2297,7 @@ async function manualDose(pump) {
     const btn = document.getElementById(pump === 'ph_down' ? 'btn-dose-ph' : 'btn-dose-ec');
 
     if (btn) { btn.disabled = true; btn.classList.add('dosing-active'); }
-    if (feedback) { feedback.style.display = 'block'; feedback.className = 'dose-feedback dose-feedback-pending'; feedback.textContent = `Dosaggio ${pump === 'ph_down' ? 'pH Down' : 'Nutrienti'} in corso (${duration}s)...`; }
+    if (feedback) { feedback.style.display = 'block'; feedback.className = 'dose-feedback dose-feedback-pending'; feedback.textContent = `Dosaggio ${pump === 'ph_down' ? 'pH Down' : 'Nutrients'} in corso (${duration}s)...`; }
 
     try {
         const resp = await fetch(`http://${window.location.host}/api/manual_dose/${pump}/${duration}`);
@@ -954,11 +2306,12 @@ async function manualDose(pump) {
         if (data.status === 'ok') {
             if (feedback) {
                 feedback.className = 'dose-feedback dose-feedback-ok';
-                feedback.textContent = `Dosaggio avviato: ${pump === 'ph_down' ? 'pH Down' : 'Nutrienti'} per ${data.duration}s (pH: ${data.sensors_before.ph}, EC: ${data.sensors_before.ec})`;
+                feedback.textContent = `Dosaggio avviato: ${pump === 'ph_down' ? 'pH Down' : 'Nutrients'} per ${data.duration}s (pH: ${data.sensors_before.ph}, EC: ${data.sensors_before.ec})`;
             }
-            // Attendi fine dosaggio poi aggiorna sensori
+            // Attendi fine dosaggio poi aggiorna sensori e livelli liquidi
             setTimeout(() => {
                 refreshDoseSensors();
+                loadLiquids();   // fix bug #5: reload diretto livelli — non dipendere solo dal socket
                 if (btn) btn.classList.remove('dosing-active');
             }, (data.duration + 2) * 1000);
         } else {
@@ -971,7 +2324,7 @@ async function manualDose(pump) {
     } catch (e) {
         if (feedback) {
             feedback.className = 'dose-feedback dose-feedback-err';
-            feedback.textContent = 'Errore di connessione: ' + e.message;
+            feedback.textContent = 'Error di connessione: ' + e.message;
         }
         if (btn) btn.classList.remove('dosing-active');
     }
@@ -982,15 +2335,21 @@ async function manualDose(pump) {
     }, 10000);
 }
 
+let _tablesRefreshTimer = null;
+
 /* Start/stop dose sensor refresh when dosaggi tab is shown */
 function startDoseRefresh() {
     refreshDoseSensors();
     if (_doseRefreshTimer) clearInterval(_doseRefreshTimer);
     _doseRefreshTimer = setInterval(refreshDoseSensors, 5000);
+    // Reload tables every 60s while on dosaggi tab
+    if (_tablesRefreshTimer) clearInterval(_tablesRefreshTimer);
+    _tablesRefreshTimer = setInterval(loadDosaggiTab, 60000);
 }
 
 function stopDoseRefresh() {
-    if (_doseRefreshTimer) { clearInterval(_doseRefreshTimer); _doseRefreshTimer = null; }
+    if (_doseRefreshTimer)   { clearInterval(_doseRefreshTimer);   _doseRefreshTimer   = null; }
+    if (_tablesRefreshTimer) { clearInterval(_tablesRefreshTimer); _tablesRefreshTimer = null; }
 }
 
 /* ================================================================
@@ -1014,15 +2373,57 @@ function updatePumpStatus(status) {
  *  COMMANDS
  * ================================================================ */
 
+/**
+ * Aggiorna lo stato enabled/disabled dei 3 pulsanti di avvio manuale
+ * (IRRIGATE, MIX, REFILL) in base allo stato FSM corrente.
+ * Quando FSM != IDLE i pulsanti sono disabilitati e mostrano uno stile
+ * "busy" per comunicare visivamente che il sistema è occupato.
+ */
+function updateActionButtons(fsmStateName) {
+    const idle = (fsmStateName === 'IDLE');
+    const ids = ['irrigate-btn', 'mix-btn', 'refill-btn'];
+    ids.forEach(id => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.disabled = !idle;
+        if (idle) {
+            btn.classList.remove('btn-busy');
+            btn.title = '';
+        } else {
+            btn.classList.add('btn-busy');
+            btn.title = `Sistema in ${fsmStateName} — attendere IDLE`;
+        }
+    });
+    // STOP ALL è sempre abilitato (emergency stop)
+    const stopBtn = document.getElementById('stop-all-btn');
+    if (stopBtn) stopBtn.disabled = false;
+}
+
 async function sendCommand(cmd) {
+    // Disabilita subito i pulsanti di avvio (ottimistic update) per evitare
+    // doppio click o click concorrente su comandi diversi
+    const isStartCmd = ['start_irrigation', 'start_recirculation', 'refill_on'].includes(cmd);
+    if (isStartCmd) {
+        ['irrigate-btn', 'mix-btn', 'refill-btn'].forEach(id => {
+            const b = document.getElementById(id);
+            if (b) { b.disabled = true; b.classList.add('btn-busy'); }
+        });
+    }
     try {
         const response = await fetch(`http://${window.location.host}/api/command/${cmd}`);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
-        console.log('Command OK:', cmd, data);
+        if (data.status === 'error') {
+            // Il server ha rifiutato (es. FSM non IDLE) → ripristina pulsanti
+            showToast(data.message || 'Comando rifiutato', true);
+            if (isStartCmd) updateActionButtons('IDLE');
+        } else {
+            console.log('Command OK:', cmd, data);
+        }
     } catch (error) {
         console.error('Command failed:', cmd, error);
-        alert('Comando fallito: ' + error.message);
+        showToast('Command failed: ' + error.message, true);
+        if (isStartCmd) updateActionButtons('IDLE');
     }
 }
 

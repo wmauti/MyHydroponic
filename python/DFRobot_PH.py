@@ -1,98 +1,121 @@
 import time
-import sys
+import math
 
-_temperature      = 25.0
-_acidVoltage      = 2032.44
-_neutralVoltage   = 1500.0
+_DEFAULT_NEUTRAL_VOLTAGE = 1500.0
+_DEFAULT_ACID_VOLTAGE    = 2032.44
+
 
 class DFRobot_PH():
+    """
+    Driver sensore pH analogico DFRobot.
+
+    Usa attributi di istanza per i valori di calibrazione,
+    così più istanze sono indipendenti (fix bug #11).
+    Aggiunge validazione NaN/inf in read_PH() (fix bug #12).
+    """
+
+    def __init__(self, phdata_path='phdata.txt'):
+        self._neutralVoltage = _DEFAULT_NEUTRAL_VOLTAGE
+        self._acidVoltage    = _DEFAULT_ACID_VOLTAGE
+        # Path del file di calibrazione: iniettato da main.py (cartella config/).
+        # Default 'phdata.txt' (CWD) per retrocompatibilità / uso standalone.
+        self._path           = phdata_path
 
     def begin(self):
-        """!
-        @brief   Initialization The Analog pH Sensor.
-        """
-        global _acidVoltage
-        global _neutralVoltage
+        """Carica i dati di calibrazione da phdata.txt."""
         try:
-            with open('phdata.txt','r') as f:
+            with open(self._path, 'r') as f:
                 neutralVoltageLine = f.readline().strip()
-                _neutralVoltage    = float(neutralVoltageLine.split('=', 1)[1])
+                self._neutralVoltage = float(neutralVoltageLine.split('=', 1)[1])
 
-                acidVoltageLine    = f.readline().strip()
-                _acidVoltage       = float(acidVoltageLine.split('=', 1)[1])
-        except:
-            print("phdata.txt ERROR ! Please run DFRobot_PH_Reset")
-            sys.exit(1)
+                acidVoltageLine = f.readline().strip()
+                self._acidVoltage = float(acidVoltageLine.split('=', 1)[1])
+
+        except (FileNotFoundError, PermissionError, ValueError, IndexError) as e:
+            print(f"[pH] phdata.txt invalido ({e}), uso default "
+                  f"neutralVoltage={self._neutralVoltage}, acidVoltage={self._acidVoltage}")
 
     def read_PH(self, voltage, temperature):
-        """!
-        @brief   Convert voltage to PH with temperature compensation.
-        @note    voltage to pH value, with temperature compensation
-        @param   voltage       Voltage value
-        @param   temperature   Ambient temperature
-        @return  The PH value
         """
-        global _acidVoltage
-        global _neutralVoltage
+        Converte la tensione in valore pH con compensazione termica.
 
-        slope     = (7.0-4.0) / ((_neutralVoltage-1500.0)/3.0 - (_acidVoltage-1500.0)/3.0)
-        intercept = 7.0 - slope * (_neutralVoltage-1500.0)/3.0
-        _phValue  = slope * (voltage-1500.0)/3.0 + intercept
+        Ritorna float('nan') se la tensione è invalida o la calibrazione
+        è degenere (neutralVoltage == acidVoltage).
+        """
+        # Validazione input (fix bug #12)
+        if voltage is None or (isinstance(voltage, float) and (math.isnan(voltage) or math.isinf(voltage))):
+            print(f"[pH] read_PH: tensione non valida ({voltage}), ritorno NaN")
+            return float('nan')
+
+        denom = (self._neutralVoltage - 1500.0) / 3.0 - (self._acidVoltage - 1500.0) / 3.0
+        if abs(denom) < 1e-6:
+            print("[pH] read_PH: calibrazione degenere (neutralVoltage ≈ acidVoltage), ritorno NaN")
+            return float('nan')
+
+        slope     = (7.0 - 4.0) / denom
+        intercept = 7.0 - slope * (self._neutralVoltage - 1500.0) / 3.0
+        _phValue  = slope * (voltage - 1500.0) / 3.0 + intercept
         _phValue  = round(_phValue, 2)
         return _phValue
 
     def calibration(self, voltage):
-        """!
-        @brief   Calibrate the calibration data.
-        @param   voltage       Voltage value
-        """
-        if (voltage > 1322 and voltage < 1678):
+        """Calibra con la soluzione tampone (pH 7.0 o pH 4.0)."""
+        if 1322 < voltage < 1678:
             print(">>>Buffer Solution:7.0")
-            f = open('phdata.txt','r+')
-            flist = f.readlines()
-            flist[0] = 'neutralVoltage=' + str(voltage) + '\n'
-            f = open('phdata.txt','w+')
-            f.writelines(flist)
-            f.close()
-            print(">>>PH:7.0 Calibration completed,Please enter Ctrl+C exit calibration in 5 seconds")
-            time.sleep(5.0)
+            try:
+                with open(self._path, 'r') as f:
+                    flist = f.readlines()
+                # Assicura almeno 2 righe
+                while len(flist) < 2:
+                    flist.append('')
+                with open(self._path, 'w') as f:
+                    flist[0] = 'neutralVoltage=' + str(voltage) + '\n'
+                    f.writelines(flist)
+                self._neutralVoltage = float(voltage)
+                print(">>>PH:7.0 Calibration completed, Please enter Ctrl+C exit calibration in 5 seconds")
+                time.sleep(5.0)
+            except (FileNotFoundError, PermissionError, IndexError) as e:
+                print(f"[pH] calibrazione 7.0 fallita ({e})")
 
-        elif (voltage > 1854 and voltage < 2210):
+        elif 1854 < voltage < 2210:
             print(">>>Buffer Solution:4.0")
-            f = open('phdata.txt','r+')
-            flist = f.readlines()
-            flist[1] = 'acidVoltage=' + str(voltage) + '\n'
-            f = open('phdata.txt','w+')
-            f.writelines(flist)
-            f.close()
-            print(">>>PH:4.0 Calibration completed,Please enter Ctrl+C exit calibration in 5 seconds")
-            time.sleep(5.0)
+            try:
+                with open(self._path, 'r') as f:
+                    flist = f.readlines()
+                while len(flist) < 2:
+                    flist.append('')
+                with open(self._path, 'w') as f:
+                    flist[1] = 'acidVoltage=' + str(voltage) + '\n'
+                    f.writelines(flist)
+                self._acidVoltage = float(voltage)
+                print(">>>PH:4.0 Calibration completed, Please enter Ctrl+C exit calibration in 5 seconds")
+                time.sleep(5.0)
+            except (FileNotFoundError, PermissionError, IndexError) as e:
+                print(f"[pH] calibrazione 4.0 fallita ({e})")
 
         else:
             print(">>>Buffer Solution Error Try Again<<<")
 
     def reset(self):
-        """!
-        @brief   Reset the calibration data to default value.
-        """
-        global _acidVoltage
-        global _neutralVoltage
-
-        _acidVoltage    = 2032.44
-        _neutralVoltage = 1500.0
+        """Reimposta i valori di calibrazione ai default."""
+        self._neutralVoltage = _DEFAULT_NEUTRAL_VOLTAGE
+        self._acidVoltage    = _DEFAULT_ACID_VOLTAGE
         try:
-            f = open('phdata.txt','r+')
-            flist = f.readlines()
-            flist[0] = 'neutralVoltage=' + str(_neutralVoltage) + '\n'
-            flist[1] = 'acidVoltage=' + str(_acidVoltage) + '\n'
-            f = open('phdata.txt','w+')
-            f.writelines(flist)
-            f.close()
+            with open(self._path, 'r') as f:
+                flist = f.readlines()
+            while len(flist) < 2:
+                flist.append('')
+            with open(self._path, 'w') as f:
+                flist[0] = 'neutralVoltage=' + str(self._neutralVoltage) + '\n'
+                flist[1] = 'acidVoltage='    + str(self._acidVoltage)    + '\n'
+                f.writelines(flist)
             print(">>>Reset to default parameters<<<")
-        except:
-            f = open('phdata.txt','w')
-            flist  = 'neutralVoltage=' + str(_neutralVoltage) + '\n'
-            flist += 'acidVoltage=' + str(_acidVoltage) + '\n'
-            f.writelines(flist)
-            f.close()
-            print(">>>Reset to default parameters<<<")
+        except (FileNotFoundError, PermissionError, IndexError) as e:
+            print(f"[pH] reset: ricreo phdata.txt da zero ({e})")
+            try:
+                with open(self._path, 'w') as f:
+                    f.write('neutralVoltage=' + str(self._neutralVoltage) + '\n')
+                    f.write('acidVoltage='    + str(self._acidVoltage)    + '\n')
+                print(">>>Reset to default parameters<<<")
+            except (PermissionError, OSError) as e2:
+                print(f"[pH] reset fallito, impossibile scrivere phdata.txt ({e2})")

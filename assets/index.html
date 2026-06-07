@@ -27,30 +27,31 @@ SPDX-License-Identifier: MPL-2.0
 <div class="app-container">
 
     <!-- HEADER -->
-    <div class="header">
+    <header class="header">
         <div class="header-left">
-            <h1 class="arduino-text">MyHydroponic</h1>
+            <span class="brand-mark">MyHydroponic</span>
             <span id="server-clock" class="server-clock">--:--:--</span>
         </div>
 
-        <div class="control-panel">
-            <div class="status-box">
-                <span class="status-label">STATO:</span>
-                <span id="system-status" class="status-value">LOADING...</span>
-            </div>
-            <div class="actions">
-                <button class="btn btn-action btn-irrig" onclick="sendCommand('start_irrigation')">IRRIGATE</button>
-                <button class="btn btn-action btn-recirc" onclick="sendCommand('start_recirculation')">MIX</button>
-                <button class="btn btn-action btn-refill" onclick="sendCommand('refill_on')">REFILL</button>
-                <button class="btn btn-action btn-stop" onclick="sendCommand('stop_all')">STOP ALL</button>
+        <div class="header-state" role="status" aria-live="polite">
+            <span id="system-status" class="status-value status-value-lg">LOADING…</span>
+            <span id="state-timer" class="state-timer"></span>
+            <div id="state-progress-wrap" class="state-progress-wrap" style="display:none">
+                <div id="state-progress-bar" class="state-progress-bar"></div>
             </div>
         </div>
 
         <div class="header-right">
+            <div class="actions">
+                <button class="btn btn-action btn-irrig"  onclick="sendCommand('start_irrigation')" id="irrigate-btn">IRRIGATE</button>
+                <button class="btn btn-action btn-recirc" onclick="sendCommand('start_recirculation')" id="mix-btn">MIX</button>
+                <button class="btn btn-action btn-refill" onclick="sendCommand('refill_on')" id="refill-btn">REFILL</button>
+                <button class="btn btn-action btn-stop btn-stop-heavy"   onclick="sendCommand('stop_all')" id="stop-all-btn">STOP ALL</button>
+            </div>
             <button id="theme-toggle" class="btn btn-theme" onclick="toggleTheme()" aria-label="Toggle theme"></button>
             <img class="arduino-logo" src="./img/RGB-Arduino-Logo_Color Inline Loop.svg" alt="Arduino Logo">
         </div>
-    </div>
+    </header>
 
     <!-- PUMP STATUS BAR -->
     <div class="pump-bar" id="pump-bar">

@@ -1,6 +1,8 @@
 # time_manager.py
 
 import datetime
+import socket
+import struct
 import time
 from zoneinfo import ZoneInfo
 import requests
@@ -31,8 +33,9 @@ def read_rtc_datetime() -> datetime.datetime | None:
         y, m, d, hh, mm, ss = bridge.call("rtc_get_datetime")
         y, m, d, hh, mm, ss = map(int, (y, m, d, hh, mm, ss))
 
-        if not (2000 <= y <= 2100):
-            _log_rtc_error_once(f"[RTC] Anno fuori range: {y}")
+        if not (2025 <= y <= 2100 and 1 <= m <= 12 and 1 <= d <= 31
+                and 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+            _log_rtc_error_once(f"[RTC] Valori fuori range: {y}-{m}-{d} {hh}:{mm}:{ss}")
             return None
 
         dt_naive = datetime.datetime(y, m, d, hh, mm, ss)
@@ -43,7 +46,15 @@ def read_rtc_datetime() -> datetime.datetime | None:
         return None
 
 
-def write_rtc_datetime(dt: datetime.datetime) -> None:
+def write_rtc_datetime(dt: datetime.datetime) -> bool:
+    """
+    Scrive l'orario sull'RTC DS1302 e verifica il salvataggio.
+    Ritorna True se la scrittura è verificata OK, False altrimenti.
+
+    sleep ridotto a 200 ms: la scrittura DS1302 è sincrona via Bridge RPC,
+    bridge.call() ritorna solo quando l'MCU ha completato ds1302_write().
+    (fix bug #8: sleep(1) bloccava il thread FSM per 1 secondo intero)
+    """
     try:
         dt_local = dt.astimezone(tz)
         bridge.call(
@@ -57,53 +68,69 @@ def write_rtc_datetime(dt: datetime.datetime) -> None:
         )
         print(f"[RTC] Inviato aggiornamento DS1302 a {dt_local.isoformat()}")
 
-        # Verifica immediata salvataggio (Opzione 2)
-        time.sleep(1) # Attendi 1 secondo per dare il tempo al modulo di salvare
+        # Breve attesa per garantire che l'oscillatore DS1302 sia stabile
+        time.sleep(0.2)
         rtc_check = read_rtc_datetime()
         if rtc_check:
-            # Calcola la differenza tra il tempo salvato e quello che volevamo
-            # Deve essere meno di 3-4 secondi (dovuto al delay)
             delta = abs((rtc_check - dt_local).total_seconds())
             if delta < 5:
-                print(f"[RTC] Verifica salvataggio OK! Ora modulo: {rtc_check.isoformat()}")
+                print(f"[RTC] Verifica salvataggio OK — ora modulo: {rtc_check.isoformat()}")
+                return True
             else:
                 print(f"[RTC] ATTENZIONE: Salvataggio fallito o modulo bloccato. Differenza di {delta:.0f}s.")
+                return False
         else:
             print("[RTC] ATTENZIONE: Impossibile rileggere l'RTC per la verifica.")
+            return False
 
     except Exception as e:
         print(f"[RTC] Errore scrittura DS1302: {e}")
+        return False
+
+
+NTP_SERVERS = ("time.cloudflare.com", "pool.ntp.org")
+NTP_EPOCH_OFFSET = 2208988800  # secondi tra 1900-01-01 e 1970-01-01
+
+
+def get_ntp_time(timeout: float = 1.5) -> datetime.datetime | None:
+    """
+    Richiesta NTP (UDP/123) verso time.cloudflare.com con fallback pool.ntp.org.
+    Nessuna dipendenza extra: pacchetto NTP v3 client via socket raw.
+    """
+    packet = b"\x1b" + 47 * b"\0"  # LI=0, VN=3, Mode=3 (client)
+    for server in NTP_SERVERS:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(timeout)
+                s.sendto(packet, (server, 123))
+                data, _ = s.recvfrom(48)
+            secs = struct.unpack("!I", data[40:44])[0] - NTP_EPOCH_OFFSET
+            frac = struct.unpack("!I", data[44:48])[0] / 2**32
+            ts = secs + frac
+            return datetime.datetime.fromtimestamp(ts, tz=tz)
+        except Exception as e:
+            _log_net_error_once(f"[NTP] {server} fallito: {e}")
+    return None
+
+
+def get_worldtime_time() -> datetime.datetime | None:
+    """Fallback HTTP: worldtimeapi.org/api/ip restituisce datetime ISO + offset."""
+    try:
+        r = requests.get("http://worldtimeapi.org/api/ip", timeout=2)
+        r.raise_for_status()
+        data = r.json()
+        return datetime.datetime.fromisoformat(data["datetime"]).astimezone(tz)
+    except Exception as e:
+        _log_net_error_once(f"[WORLDTIME] Errore: {e}")
+        return None
 
 
 def get_internet_time() -> datetime.datetime | None:
-    """
-    Ottiene l'ora da timeapi.io per la zona Europe/Rome.
-    Costruiamo direttamente un datetime timezone-aware in Europe/Rome.
-    """
-    try:
-        url = "https://timeapi.io/api/Time/current/zone"
-        params = {"timeZone": "Europe/Rome"}
-        r = requests.get(url, params=params, timeout=5)
-        r.raise_for_status()
-
-        data = r.json()
-
-        dt_local = datetime.datetime(
-            year=data["year"],
-            month=data["month"],
-            day=data["day"],
-            hour=data["hour"],
-            minute=data["minute"],
-            second=data["seconds"],
-            microsecond=data["milliSeconds"] * 1000,
-            tzinfo=tz,
-        )
-
-        return dt_local
-
-    except Exception as e:
-        _log_net_error_once(f"[NETTIME] Errore ora internet: {e}")
-        return None
+    """Chain: NTP cloudflare → worldtimeapi.org HTTP fallback."""
+    dt = get_ntp_time()
+    if dt is not None:
+        return dt
+    return get_worldtime_time()
 
 
 def get_current_time() -> datetime.datetime:
@@ -126,11 +153,9 @@ def get_current_time() -> datetime.datetime:
                 delta = abs((net_dt - rtc_dt).total_seconds())
                 if delta > MAX_RTC_DRIFT_SEC:
                     print(f"[TIME] Drift RTC {delta:.0f}s → aggiorno DS1302")
-                    write_rtc_datetime(net_dt)
-                    # Dopo write, rileggiamo per capire se il salvataggio è andato
-                    # (write_rtc_datetime già lo fa, ma qui segniamo l'affidabilità)
-                    rtc_check = read_rtc_datetime()
-                    if rtc_check and abs((net_dt - rtc_check).total_seconds()) < 10:
+                    # write_rtc_datetime() verifica internamente e ritorna True/False
+                    # (fix bug #7: rimossa doppia lettura RTC ridondante)
+                    if write_rtc_datetime(net_dt):
                         _rtc_reliable = True
                         print("[TIME] RTC aggiornato con successo, lo considero affidabile")
                     else:

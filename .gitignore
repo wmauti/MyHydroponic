@@ -1,4 +1,28 @@
+# OS
 .DS_Store
-data/
+
+# Python
 __pycache__/
 *.pyc
+python/.venv/
+
+# Dati runtime (InfluxDB locale, DB del simulatore)
+data/
+
+# Configurazione runtime (auto-generata dal codice in config/; non versionata).
+# La cartella resta tracciata grazie a config/.gitkeep.
+config/*.json
+config/phdata.txt
+
+# Artefatti / export
+*.zip
+ruvector.db
+
+# Tooling locale (ruflo / claude-flow / trunk): stato e cache, non versionati
+.claude/
+.claude-flow/
+.swarm/
+.impeccable/
+.trunk/
+.mcp.json
+claude-flow.config.json
