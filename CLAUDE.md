@@ -87,7 +87,9 @@ caches: add the folder line; don't enumerate inside.
 ├── WIKI.md                   — entry index for the wiki/ UNO Q knowledge base
 ├── LICENSE                   — project license
 ├── app.yaml                  — App Lab manifest (name IDROPONICA; bricks dbstorage_tsstore, web_ui)
+├── deploy.sh                 — build dello zip per l'import App Lab: git archive + config vivi via ssh dalla board
 ├── litime_reader.ino         — parked Arduino BLE prototype; protocol reference ported to python/litime_battery.py (NOT compiled — MCU has no BLE)
+├── .gitattributes            — export-ignore: cosa resta fuori dallo zip di deploy (md, docs/, python/sim/, deploy.sh)
 ├── .gitignore                — VCS ignore rules (config/ except .gitkeep, caches, venv)
 ├── .mcp.json                 — MCP server config for Claude Code
 ├── claude-flow.config.json   — claude-flow tooling config

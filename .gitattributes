@@ -1,0 +1,13 @@
+# File esclusi da `git archive` (usato da deploy.sh per lo zip App Lab).
+# Sul dispositivo servono solo: app.yaml, python/, assets/, sketch/, README.md.
+CLAUDE.md              export-ignore
+PRODUCT.md             export-ignore
+LIQUIDI_DESIGN.md      export-ignore
+LIQUIDI_FASE2_TEST.md  export-ignore
+changelog.md           export-ignore
+docs/                  export-ignore
+python/sim/            export-ignore
+python/requirements_sim.txt export-ignore
+.gitignore             export-ignore
+.gitattributes         export-ignore
+deploy.sh              export-ignore
