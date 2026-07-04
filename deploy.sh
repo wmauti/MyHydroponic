@@ -1,12 +1,13 @@
 #!/bin/bash
 # Deploy completo su idroino (via Tailscale SSH), senza passare dall'import di App Lab:
-#   1. git archive del commit corrente (.gitattributes esclude md, sim/, tooling)
-#   2. stop app → sostituzione del solo codice → restart (arduino-app-cli)
-#   3. config/ e data/ (InfluxDB) sulla board NON vengono toccati: nessuna
-#      migrazione, l'app riparte con soglie, calibrazioni e storici correnti
-#   4. health check sull'API + pulizia (immagini docker orfane, log batteria)
+#   1. controlli pre-deploy in locale: working tree pulito, py_compile,
+#      archivio completo (guardia contro .gitattributes/file non tracciati)
+#   2. gate FSM: non si deploya con un ciclo in corso (override: FORCE=1 ./deploy.sh)
+#   3. stop app → sync atomico del solo codice → restart (arduino-app-cli)
+#      config/ e data/ (InfluxDB) sulla board NON vengono toccati
+#   4. health check API + mcu_healthy + pulizia (docker, log batteria)
 #
-# Uso: ./deploy.sh   (richiede working tree pulito: lo zip corrisponde a un commit)
+# Rollback: git checkout <commit-buono> -- . && commit, poi ./deploy.sh
 set -euo pipefail
 
 BOARD="arduino@100.83.148.42"                       # idroino via Tailscale
@@ -14,22 +15,60 @@ APP="/home/arduino/ArduinoApps/idroponica"
 API="http://100.83.148.42:7000/api/system_status"
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
 
+# ---------- controlli pre-deploy (nessun contatto con la board) ----------
 git diff --quiet && git diff --cached --quiet \
     || { echo "ERRORE: working tree sporco — committa prima di deployare"; exit 1; }
 
+echo "→ py_compile (un errore di sintassi non deve arrivare sulla board)"
+(cd python && python3 -m py_compile ./*.py) \
+    || { echo "ERRORE: python non compila"; exit 1; }
+
+echo "→ verifica completezza archivio"
+TAR_LIST=$(git archive HEAD | tar -tf -)
+for f in app.yaml python/main.py python/fsm_log.py python/refill_log.py \
+         sketch/sketch.ino assets/index.html assets/app.js assets/style.css; do
+    echo "$TAR_LIST" | grep -qx "$f" \
+        || { echo "ERRORE: '$f' assente dall'archivio (untracked o export-ignore?)"; exit 1; }
+done
+
+# ---------- board ----------
 echo "→ verifica connessione board"
 $SSH "$BOARD" "true" \
     || { echo "ERRORE: board non raggiungibile via SSH (Tailscale attivo?)"; exit 1; }
 
+# Gate FSM: con un ciclo attuatori in corso il deploy va rimandato (o FORCE=1).
+# App giù o in IDLE/ERROR → si procede.
+STATE=$($SSH "$BOARD" "curl -s -m 5 http://localhost:7000/api/system_status" 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state","?"))' 2>/dev/null \
+        || echo "?")
+case "$STATE" in
+    IDLE|ERROR|"?") echo "→ FSM: $STATE — ok" ;;
+    *)
+        if [ "${FORCE:-0}" = "1" ]; then
+            echo "→ FSM: $STATE — deploy FORZATO"
+        else
+            echo "ERRORE: FSM in $STATE (ciclo in corso). Riprova a fine ciclo o FORCE=1 ./deploy.sh"
+            exit 1
+        fi ;;
+esac
+
 echo "→ stop app"
 $SSH "$BOARD" "arduino-app-cli app stop $APP" || true
 
+# Sync atomico: il tar (il passaggio che attraversa la rete) viene estratto in
+# una dir temporanea PRIMA di rimuovere il codice vecchio — un drop SSH a metà
+# non lascia l'app smontata. rm+cp sono locali alla board.
 echo "→ sync codice ($(git rev-parse --short HEAD)) — config/ e data/ intatti"
 git archive HEAD | $SSH "$BOARD" "
   set -e
+  rm -rf $APP.new && mkdir -p $APP.new
+  tar -xf - -C $APP.new
+  [ -f $APP.new/python/main.py ] || { echo 'estrazione incompleta'; exit 1; }
+  rm -rf $APP.new/config                       # mai toccare i config vivi
   cd $APP
-  rm -rf python assets sketch docs ./*.md LICENSE .gitignore app.yaml
-  tar -xf -
+  rm -rf python assets sketch docs ./*.md LICENSE app.yaml
+  cp -a $APP.new/. $APP/
+  rm -rf $APP.new
 "
 
 echo "→ restart app (compila sketch + provisioning: può richiedere minuti)"
@@ -50,6 +89,13 @@ for i in $(seq 1 36); do
     exit 1
   fi
 done
+
+# MCU: lo sketch flash può fallire in modo silenzioso (visto un verify failed)
+if curl -s -m 8 "$API" | grep -q '"mcu_healthy": *true'; then
+    echo "OK: mcu_healthy"
+else
+    echo "ATTENZIONE: mcu_healthy=false — MCU non risponde al bridge (sketch flash?)"
+fi
 
 echo "→ pulizia board (immagini docker orfane, log batteria >5MB)"
 $SSH "$BOARD" "
