@@ -35,6 +35,10 @@ git archive HEAD | $SSH "$BOARD" "
 echo "→ restart app (compila sketch + provisioning: può richiedere minuti)"
 $SSH "$BOARD" "arduino-app-cli app restart $APP"
 
+# Idempotente: garantisce l'autostart al boot (la board ha reboot spontanei;
+# senza default l'app resterebbe spenta finché qualcuno non la riavvia a mano)
+$SSH "$BOARD" "arduino-app-cli properties set default user:idroponica" || true
+
 echo "→ health check API"
 for i in $(seq 1 36); do
   sleep 5
