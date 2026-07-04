@@ -192,18 +192,30 @@ function buildKPICards() {
     KPI_SENSORS.forEach(key => {
         const s = SENSORS[key];
         const card = document.createElement('div');
-        card.className = 'kpi-card';
         card.id = `kpi-${key}`;
-        card.innerHTML = `
-            <div class="kpi-label">${s.label}</div>
-            <div class="kpi-value-row">
-                <span class="kpi-value" id="kpi-${key}-value">--</span>
-                <span class="kpi-unit">${s.unit}</span>
-                <span class="kpi-trend" id="kpi-${key}-trend"></span>
-            </div>
-            <div class="kpi-range" id="kpi-${key}-range">min -- / max --</div>
-        `;
-        card.style.borderTopColor = s.color;
+        if (key === 'level') {
+            // FIX 04 — stato binario (galleggiante): pill con LED + testo,
+            // niente valore gigante che finge di essere una misura
+            card.className = 'kpi-card kpi-card-bool';
+            card.innerHTML = `
+                <div class="kpi-label">${s.label}</div>
+                <div class="kpi-value-row">
+                    <span class="kpi-bool-pill" id="kpi-${key}-pill"><span class="pump-led"></span><span id="kpi-${key}-value">--</span></span>
+                </div>
+                <div class="kpi-range" id="kpi-${key}-range">sicurezza livello minimo</div>
+            `;
+        } else {
+            card.className = 'kpi-card';
+            card.innerHTML = `
+                <div class="kpi-label">${s.label}</div>
+                <div class="kpi-value-row">
+                    <span class="kpi-value" id="kpi-${key}-value">--</span>
+                    <span class="kpi-unit">${s.unit}</span>
+                    <span class="kpi-trend" id="kpi-${key}-trend"></span>
+                </div>
+                <div class="kpi-range" id="kpi-${key}-range">min -- / max --</div>
+            `;
+        }
         row.appendChild(card);
     });
 }
@@ -212,6 +224,12 @@ function buildKPICards() {
 function buildTabs() {
     const bar = document.getElementById('tabs-bar');
     TABS.forEach(tab => {
+        // FIX 10 — divisore tra gli intervalli temporali e le viste funzionali
+        if (tab.isDosaggi) {
+            const div = document.createElement('div');
+            div.className = 'tabs-divider';
+            bar.appendChild(div);
+        }
         const btn = document.createElement('button');
         btn.dataset.tab = tab.id;
         if (tab.isLive) {
@@ -1053,12 +1071,13 @@ function updateKPI(key, msg) {
     const card = document.getElementById(`kpi-${key}`);
 
     if (key === 'level') {
-        valEl.textContent = state.current >= 1 ? 'OK' : 'LOW';
-        valEl.className = 'kpi-value ' + (state.current >= 1 ? 'kpi-ok' : 'kpi-low');
-        if (trendEl) trendEl.textContent = '';
-        if (rangeEl) rangeEl.textContent = '';
+        const ok = state.current >= 1;
+        valEl.textContent = ok ? 'OK' : 'LOW';
+        // FIX 04 — la pill porta colore + LED; il testo resta comunque OK/LOW
+        const pill = document.getElementById(`kpi-${key}-pill`);
+        if (pill) pill.className = 'kpi-bool-pill ' + (ok ? 'kpi-bool-ok' : 'kpi-bool-low');
         // Alert for low water
-        if (card) card.classList.toggle('kpi-alert', state.current < 1);
+        if (card) card.classList.toggle('kpi-alert', !ok);
     } else {
         valEl.textContent = state.current.toFixed(key === 'levelcm' ? 0 : 2);
         if (trendEl && state.prev !== null) {
@@ -2553,6 +2572,9 @@ function updatePumpStatus(status) {
             } else {
                 el.classList.remove('active');
             }
+            // Stato anche come testo, mai solo colore (PRODUCT.md principio 4)
+            const txt = el.querySelector('.pump-state');
+            if (txt) txt.textContent = status[name] ? 'ON' : 'OFF';
         }
     });
 }

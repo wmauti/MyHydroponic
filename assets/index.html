@@ -48,9 +48,12 @@ SPDX-License-Identifier: MPL-2.0
 
         <div class="header-right">
             <div class="actions">
+                <!-- FIX 03 — un solo primario pieno (IRRIGATE); avvii secondari in outline,
+                     STOP di emergenza isolato dal divisore -->
                 <button class="btn btn-action btn-irrig"  onclick="sendCommand('start_irrigation')" id="irrigate-btn">IRRIGATE</button>
-                <button class="btn btn-action btn-recirc" onclick="sendCommand('start_recirculation')" id="mix-btn">MIX</button>
-                <button class="btn btn-action btn-refill" onclick="sendCommand('refill_on')" id="refill-btn">REFILL</button>
+                <button class="btn btn-action btn-secondary-action" onclick="sendCommand('start_recirculation')" id="mix-btn">MIX</button>
+                <button class="btn btn-action btn-secondary-action" onclick="sendCommand('refill_on')" id="refill-btn">REFILL</button>
+                <div class="actions-divider"></div>
                 <button class="btn btn-action btn-stop btn-stop-heavy"   onclick="sendCommand('stop_all')" id="stop-all-btn">STOP ALL</button>
             </div>
             <button id="theme-toggle" class="btn btn-theme" onclick="toggleTheme()" aria-label="Toggle theme"></button>
@@ -60,11 +63,12 @@ SPDX-License-Identifier: MPL-2.0
 
     <!-- PUMP STATUS BAR -->
     <div class="pump-bar" id="pump-bar">
-        <div class="pump-indicator" id="pump-irrigation"><span class="pump-led"></span>Irrigazione</div>
-        <div class="pump-indicator" id="pump-ph_down"><span class="pump-led"></span>pH Down</div>
-        <div class="pump-indicator" id="pump-nutrients"><span class="pump-led"></span>Nutrienti</div>
-        <div class="pump-indicator" id="pump-recirculation"><span class="pump-led"></span>Ricircolo</div>
-        <div class="pump-indicator" id="pump-refill"><span class="pump-led"></span>Refill</div>
+        <!-- Stato pompe anche come testo ON/OFF (.pump-state), mai solo colore -->
+        <div class="pump-indicator" id="pump-irrigation"><span class="pump-led"></span>Irrigazione<span class="pump-state">OFF</span></div>
+        <div class="pump-indicator" id="pump-ph_down"><span class="pump-led"></span>pH Down<span class="pump-state">OFF</span></div>
+        <div class="pump-indicator" id="pump-nutrients"><span class="pump-led"></span>Nutrienti<span class="pump-state">OFF</span></div>
+        <div class="pump-indicator" id="pump-recirculation"><span class="pump-led"></span>Ricircolo<span class="pump-state">OFF</span></div>
+        <div class="pump-indicator" id="pump-refill"><span class="pump-led"></span>Refill<span class="pump-state">OFF</span></div>
         <div class="pump-indicator pump-info" id="next-irrig-badge"><span class="pump-info-icon">&#9202;</span><span id="next-irrig-text">--:--</span></div>
     </div>
 
