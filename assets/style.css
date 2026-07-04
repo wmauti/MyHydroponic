@@ -63,8 +63,8 @@
     --bg-kpi: #172331;
     --bg-spinner: #0f1923;
     --text-primary: #e0e6ed;
-    --text-secondary: #8899a6;
-    --text-muted: #6c7d8e;
+    --text-secondary: #97a5b3;
+    --text-muted: #93a1ae;
     --text-on-color: #F4F8F8;
     --border-card: #243246;
     --border-tab: #243246;
@@ -128,11 +128,11 @@ body {
    brand sits in the corner where the eye lands last. */
 .header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     width: 100%;
     margin-bottom: 24px;
-    gap: 16px;
+    gap: 16px 28px;
 }
 
 .header-left {
@@ -146,9 +146,9 @@ body {
 .header-state {
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
-    justify-self: center;
+    justify-self: start;
     min-width: 220px;
 }
 
@@ -162,11 +162,11 @@ body {
 
 .brand-mark {
     color: var(--text-secondary);
-    font-family: 'Open Sans', sans-serif;
+    font-family: 'Roboto Mono', monospace;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
     line-height: 1.2;
-    letter-spacing: 0;
+    letter-spacing: 0.4px;
 }
 
 .server-clock {
@@ -189,7 +189,8 @@ body {
     font-size: 13px;
     font-weight: 600;
     color: var(--text-muted);
-    min-width: 48px;
+    width: 220px;
+    text-align: center;
     letter-spacing: 0.5px;
     font-variant-numeric: tabular-nums;
     transition: color 0.2s;
@@ -263,16 +264,36 @@ body {
  * ================================================================ */
 
 .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     border: none;
     border-radius: 6px;
-    padding: 8px 14px;
+    padding: 8px 16px;
+    min-height: 40px;
     font-family: 'Open Sans', sans-serif;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     cursor: pointer;
     transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     outline: none;
     letter-spacing: 0.5px;
+}
+
+/* FIX 03 — azioni secondarie (avvii) in stile outline: un solo primario pieno. */
+.btn-secondary-action {
+    background: transparent;
+    color: var(--text-primary);
+    box-shadow: inset 0 0 0 1px var(--border-card);
+}
+.btn-secondary-action:hover { background: var(--accent-glow); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+
+/* Divisore prima dello STOP di emergenza, isolato a destra. */
+.actions-divider {
+    width: 1px;
+    align-self: stretch;
+    margin: 4px 4px;
+    background: var(--border-card);
 }
 
 .btn:active { transform: translateY(1px); }
@@ -319,10 +340,9 @@ body {
    pointer-events: none previene il click anche senza JS disabled. */
 .btn-action:disabled,
 .btn-action.btn-busy {
-    opacity: 0.38;
+    opacity: 0.55;
     cursor: not-allowed;
-    pointer-events: none;
-    filter: grayscale(40%);
+    filter: grayscale(15%);
     transform: none !important;
 }
 
@@ -347,11 +367,16 @@ body {
 }
 
 .btn-theme {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
     background: var(--bg-input);
     color: var(--text-primary);
     border: 1px solid var(--border-card);
-    font-size: 16px;
-    padding: 4px 8px;
+    font-size: 18px;
+    padding: 0;
     border-radius: 8px;
     line-height: 1;
 }
@@ -388,11 +413,22 @@ body {
     align-items: center;
 }
 
+.pump-state {
+    font-family: 'Roboto Mono', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    margin-left: 4px;
+    color: var(--text-muted);
+}
+.pump-indicator.active .pump-state { color: #2ecc71; }
+
 .pump-indicator {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 12px;
+    padding: 6px 12px;
+    min-height: 32px;
     border-radius: 8px;
     font-size: 11px;
     font-family: 'Roboto Mono', monospace;
@@ -451,7 +487,7 @@ body {
     min-width: 150px;
     background: var(--bg-kpi);
     border: 1px solid var(--border-card);
-    border-top: 3px solid var(--accent);
+    border-top: 3px solid var(--border-card);
     border-radius: 10px;
     padding: 14px 16px;
     box-shadow: var(--shadow-glass);
@@ -464,12 +500,16 @@ body {
 
 .kpi-label {
     font-size: 11px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.8px;
     margin-bottom: 6px;
     font-family: 'Roboto Mono', monospace;
+    /* FIX 05 — altezza riservata a 2 righe: le baseline dei valori si allineano. */
+    min-height: 2.6em;
+    display: flex;
+    align-items: flex-end;
 }
 
 .kpi-value-row {
@@ -499,17 +539,36 @@ body {
     font-size: 14px;
     margin-left: 4px;
 }
-.trend-up    { color: #e74c3c; }
-.trend-down  { color: #2ecc71; }
-.trend-stable { color: var(--text-muted); }
+/* FIX 02 — la freccia indica solo la direzione (neutra); il giudizio
+   buono/cattivo lo porta il colore del valore quando esce dal range. */
+.trend-up,
+.trend-down,
+.trend-stable { color: var(--text-secondary); }
 
 .kpi-range {
-    font-size: 10px;
-    color: var(--text-muted);
+    font-size: 12px;
+    color: var(--text-secondary);
     margin-top: 4px;
     font-family: 'Roboto Mono', monospace;
     letter-spacing: 0.3px;
 }
+
+/* FIX 04 — stato binario (galleggiante): pill dedicata, niente valore gigante. */
+.kpi-card-bool .kpi-value-row { margin-top: 2px; }
+.kpi-bool-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: 'Roboto Mono', monospace;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    padding: 5px 12px;
+    border-radius: 6px;
+}
+.kpi-bool-ok  { color: var(--state-neutral); background: var(--state-neutral-bg); }
+.kpi-bool-low { color: var(--state-danger);  background: var(--state-danger-bg); }
+.kpi-bool-pill .pump-led { position: static; }
 
 .kpi-ok  { color: #2ecc71 !important; }
 .kpi-low { color: #e74c3c !important; }
@@ -558,7 +617,8 @@ body {
     align-items: center;
     justify-content: center;
     padding: 6px 16px;
-    height: 30px;
+    height: 38px;
+    min-height: 38px;
     background: transparent;
     border: none;
     border-radius: 7px;
@@ -586,6 +646,14 @@ body {
 
 .tab-with-circle {
     gap: 8px;
+}
+
+/* FIX 10 \u2014 separa gli intervalli temporali dalle viste funzionali. */
+.tabs-divider {
+    width: 1px;
+    align-self: stretch;
+    margin: 2px 6px;
+    background: var(--border-tab);
 }
 
 #live-circle {
@@ -655,19 +723,20 @@ body {
     max-width: 640px;
 }
 
+/* FIX 06 — griglia esplicita a colonne uguali: niente grafico orfano. */
 .derived-row {
     flex: 1 1 100%;
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
-    justify-content: center;
     align-items: stretch;
-    flex-wrap: wrap;
     margin-top: 4px;
 }
 
 .derived-row .derived-container {
-    min-width: 220px;
-    max-width: 420px;
+    min-width: 0;
+    max-width: none;
+    width: 100%;
 }
 
 .graph-header {
@@ -1841,21 +1910,26 @@ body {
 
 @media (max-width: 1200px) {
     .header {
-        grid-template-columns: 1fr;
-        gap: 12px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 14px 24px;
     }
-    .header-left,
-    .header-state,
-    .header-right {
-        justify-self: center;
-    }
+    /* Brand + ora su una riga propria in cima */
     .header-left {
+        flex: 1 1 100%;
         flex-direction: row;
         align-items: baseline;
         gap: 10px;
     }
+    /* Stato + timer e i pulsanti sulla stessa riga */
+    .header-state {
+        flex: 0 0 auto;
+        align-items: flex-start;
+    }
     .header-right {
-        justify-content: center;
+        flex: 1 1 auto;
+        justify-content: flex-start;
     }
 }
 
@@ -1887,6 +1961,7 @@ body {
     .arduino-logo { height: 16px; }
     .status-value-lg { font-size: 24px; padding: 5px 14px; }
     .state-progress-wrap { width: 180px; }
+    .state-timer { width: 180px; }
     .tab { padding: 7px 10px; font-size: 11px; min-height: 34px; }
     .kpi-value { font-size: 20px; }
     .actions { flex-wrap: wrap; gap: 6px; }
@@ -1910,6 +1985,7 @@ body {
     .server-clock { font-size: 11px; }
     .status-value-lg { font-size: 20px; padding: 4px 12px; }
     .state-progress-wrap { width: 140px; }
+    .state-timer { width: 140px; }
     .status-value { font-size: 12px; padding: 3px 8px; }
     .kpi-card { min-width: 100px; padding: 10px 12px; }
     .kpi-label { font-size: 10px; }
