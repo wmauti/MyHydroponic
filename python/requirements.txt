@@ -1,0 +1,8 @@
+# Dipendenze pip installate da App Lab nel venv del container al deploy
+# (NON è requirements_sim.txt, che serve solo alla simulazione locale).
+#
+# bleak: usato da litime_host_read.py (lettura batteria LiTime via BLE).
+# Gira SULL'HOST, ma riusa questo venv via PYTHONPATH — così la dipendenza
+# è dichiarata in un solo posto. Il container stesso non importa bleak.
+# 0.22.x = backend BlueZ stabile su Debian della UNO Q.
+bleak>=0.22

@@ -24,5 +24,8 @@ ruvector.db
 .swarm/
 .impeccable/
 .trunk/
+.agents/
+.codex/
+.serena/
 .mcp.json
 claude-flow.config.json

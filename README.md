@@ -201,17 +201,60 @@ EC_MIN = 1.0   EC_MAX = 2.0
 
 La calibrazione del sensore pH si gestisce tramite `python/phdata.txt` (creato automaticamente al primo avvio con valori di default).
 
-### Endpoint API principali
+### Endpoint API
+
+Tutte le rotte esposte da `python/main.py` via `ui.expose_api(...)`. Tenere questa tabella allineata quando si aggiunge/rimuove una rotta.
+
+**Stato e sensori**
 
 | Metodo | Path | Descrizione |
 |---|---|---|
-| GET | `/api/system_status` | Stato FSM, pompe, prossima irrigazione, uptime |
+| GET | `/api/system_status` | Stato FSM, pompe, prossima irrigazione, uptime, batteria, salute MCU |
 | GET | `/api/current_sensors` | Letture attuali + soglie |
+| GET | `/get_samples/{resource}/{start}/{aggr_window}` | Serie storiche dal time-series store (usato dai grafici) |
+| GET | `/api/debug/time` | Diagnostica orologio: sorgente attiva, età sync rete, RTC vs system time |
+
+**Controllo FSM e attuatori**
+
+| Metodo | Path | Descrizione |
+|---|---|---|
 | GET | `/api/command/{cmd}` | Comandi manuali (`start_irrigation`, `stop_all`, ecc.) |
-| GET | `/api/manual_dose/{pump}/{duration?}` | Dosaggio manuale (safety + cooldown) |
-| GET | `/api/config/update` | Aggiorna soglie pH/EC e intervallo |
+| GET | `/api/manual_dose/{pump}` `/{duration?}` | Dosaggio manuale (safety + cooldown) |
 | GET | `/api/error_reset` | Forza uscita da `ERROR` → `IDLE` |
-| GET | `/api/set_time/{y}/{m}/{d}/{hh}/{mm}/{ss?}` | Imposta RTC manualmente (scenario offline) |
+
+**Configurazione**
+
+| Metodo | Path | Descrizione |
+|---|---|---|
+| GET | `/api/config/update` | Aggiorna soglie pH/EC, intervallo, temporizzazioni, schedule |
+| GET | `/api/set_time/{y}/{m}/{d}/{hh}/{mm}` `/{ss?}` | Imposta RTC manualmente (scenario offline) |
+
+**Storico eventi e analytics**
+
+| Metodo | Path | Descrizione |
+|---|---|---|
+| GET | `/api/fsm` `/{days?}` | Storico transizioni FSM (event-log in memoria) |
+| GET | `/api/dosaggio` `/{days?}` | Storico dosaggi con pH/EC before/after |
+| GET | `/api/refills` `/{days?}` | Storico ricariche bottiglie (event-log) |
+| POST | `/api/refill/{liquid_type}` | Ricarica rapida: riporta la bottiglia al volume pieno (composizione invariata) + logga evento. Per cambiare anche la composizione usare `/api/liquids/refill/{bottle_id}` |
+| GET | `/api/export_csv` `/{days?}/{aggr?}` | Export CSV delle serie dal DB |
+
+**Liquidi e PID**
+
+| Metodo | Path | Descrizione |
+|---|---|---|
+| GET | `/api/liquids` | Snapshot bottiglie: composizione, livello, autonomia stimata |
+| POST | `/api/liquids/config/{bottle_id}` | Configura bottiglia (volume, prodotto, diluizione) |
+| POST | `/api/liquids/refill/{bottle_id}` | Ricarica bottiglia: aggiorna livello inventario + logga evento |
+| POST | `/api/liquids/pump_test/{pump}/{duration}` | Test pompa peristaltica |
+| POST | `/api/liquids/pump_calibrate/{pump}/{duration}/{measured_ml}` | Calibrazione portata pompa |
+| GET | `/api/liquids/tank` | Stato vasca (volume, calibrazione) |
+| POST | `/api/tank_irrigated/{liters}` | Registra litri irrigati (consumo vasca) |
+| GET | `/api/liquids/consumption/{bottle_id}` `/{days?}` | Consumo liquido per bottiglia |
+| GET | `/api/liquids/efficacy/{bottle_id}` `/{days?}` | Efficacia dosaggi (delta pH/EC per ml) |
+| POST | `/api/pid/config` | Parametri PID (enable, dry-run, soglia protezione dry-run) |
+| GET | `/api/pid/status` | Stato PID + ultima decisione |
+| GET | `/api/pid/reset` | Reset stato interno PID |
 
 ### Scenario offline (senza WiFi)
 

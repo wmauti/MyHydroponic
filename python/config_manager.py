@@ -51,6 +51,13 @@ DEFAULT_CONFIG = {
         "voltage_ref": 2.5,    # V letti a ec_ref_ms
         "ec_ref_ms": 1.5,      # mS/cm corrispondenti a voltage_ref
     },
+    # Batteria LiTime via BLE (lato MPU/Linux; vedi litime_battery.py).
+    # ble_name è specifico del singolo BMS — tararlo sul nome avvistato in scan.
+    "battery": {
+        "enabled": True,
+        "ble_name": "L-12100BNNH19-C00235",
+        "poll_sec": 3,
+    },
     "timezone": "Europe/Rome",
 }
 

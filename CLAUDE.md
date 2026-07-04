@@ -1,0 +1,208 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+**MYHydroponic** — a closed-loop hydroponic controller for the **Arduino UNO Q**. Two processors, one board:
+
+- **MCU (STM32U585, C++ / Zephyr)** — `sketch/`. Real-time: reads sensors (temp NTC, pH, EC, float/ultrasonic level), drives 5 actuators (4 pumps + refill valve), OLED, RTC. Hardware-only, no business logic.
+- **MPU (Qualcomm QRB2210, Debian Linux, Python)** — `python/`. The brain: 8-state FSM, dosing/PID logic, time-series DB, REST + Socket.IO web UI.
+
+They talk over **Arduino Bridge RPC** (`Arduino_RouterBridge`). Python calls named functions registered with `Bridge.provide_safe(...)` in `sketch.ino` (e.g. `nutrients_on`, `start_irrigation`, `rtc_get_datetime`). That list of `provide_safe` calls (around `sketch/sketch.ino:381`) is the entire MCU↔Python contract — keep both sides in sync when changing it.
+
+UI copy is Italian; engineering terms (FSM state names, `pH Down`, `DOSING`) stay English. See `PRODUCT.md` for the design bar — instrument-grade, Grafana-like, no decorative animation.
+
+## Running it
+
+**Local simulation (no hardware)** — the only way to develop/verify the Python + UI locally:
+
+```bash
+cd python
+SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
+```
+
+`SIM_MODE=1` swaps the `arduino.app_bricks` / `arduino.app_utils` imports for the mocks in `python/sim/` (`MockBridge`, `MockTimeSeriesStore`, `MockWebUI`, `MockApp`). The mock bridge simulates sensor drift and actuator effects so the FSM runs a realistic loop. The Claude Code preview config for this lives in `.claude/launch.json` (the `sim` configuration). SIM deps: `pip install -r python/requirements_sim.txt --break-system-packages` (Flask, flask-socketio, requests).
+
+**On real hardware**: the Python app is launched by Arduino App Lab via `App.run(app_main)` (last line of `main.py`); bricks (`dbstorage_tsstore`, `web_ui`, declared in `app.yaml`) and `arduino.*` libs come from the UNO Q environment. There is no `pip install` step on-device.
+
+**Sketch**: only compiles inside App Lab — `arduino-cli` locally is blocked by the RouterBridge stub. Profile/libs in `sketch/sketch.yaml` (`fqbn: arduino:zephyr:unoq`). Inline driver headers (`ds1302.h`, `ntc_temp.h`, `ssd1306_i2c_min.h`, `ultrasonic_level.h`) are vendored — no external libs beyond MsgPack/DebugLog/ArxContainer.
+
+**Tests**: none (no framework). Verify Python/UI changes by running SIM mode and exercising the affected endpoint/tab.
+
+## Architecture notes that span files
+
+**The FSM is the spine.** `main_loop()` (bottom of `main.py`) runs every `interval` seconds: read sensors → log to DB → evaluate state → emit Socket.IO. States: `IDLE · REFILLING · IRRIGATING · DRAINING · DOSING · MIXING · RECIRCULATING · ERROR`. All transitions go through `enter_state()`, which is the single place that: writes `fsm_state` to the DB, records to `fsm_log`, pushes `state_changed` over socket, and invalidates the analytics cache. Touch state through it, never by assigning `state` directly.
+
+**Concurrency**: HTTP handlers (manual dose, config saves) run on a different thread from `main_loop()`. `_fsm_lock` guards every state transition and pump activation; it is acquired only around critical sections, **never held during `sleep`**. Manual operations set `_manual_op_until` — while it's in the future, `main_loop()` yields and lets the manual thread drive `DOSING→MIXING→IDLE` so the header/pumps stay coherent.
+
+**MCU failsafe ↔ Python heartbeat contract.** The sketch arms a `FAILSAFE_TIMEOUT_MS` (180s) watchdog: if no RPC arrives from Python in that window, the MCU kills all actuators on its own. Python's sensor `interval` (config `timings.interval`, max 120s) is the heartbeat. **Never let the effective Python loop interval approach 180s** or the MCU will trip mid-operation. The hardware IWDG is unavailable under Zephyr userspace — this software watchdog is the only one.
+
+**Time is hardware and unreliable.** `time_manager.py` layers internet (timeapi.io) → RTC (DS1302) → extrapolation → system clock. Network sync is **blocking up to ~5s**, so HTTP handlers must call `time_manager.get_cached_time()` (no I/O), never `get_current_time()`. After a failed net sync it backs off `NET_RETRY_AFTER_FAIL_SEC`. If the RTC battery (CR2032) dies, year reads < 2025 and the FSM pauses showing "ORA NON VALIDA" — fix via `/api/set_time/...`.
+
+**Time-series store has two timestamp formats.** `db.read_samples()` returns int-ms timestamps in SIM but ISO-8601 strings on the real InfluxDB-backed store. Normalize before arithmetic (Python: `_sample_ts_ms()`; JS: `Date.getTime()`). Subtracting raw values silently yields `NaN`.
+
+**Event-logs vs. DB.** `/api/fsm` and `/api/refills` are served from in-memory JSON event-logs (`fsm_log.py`, `refill_log.py`, persisted to `config/*.json`), not from DB scans — the old per-request `aggregateWindow` over days of 1s/1m buckets was the app's most expensive recurring query. The DB stays the source of truth for CSV export. On first request after introduction, a one-time `_ensure_*_backfill()` imports history from the DB, then the endpoint never touches the DB again. The two log modules are near-identical by design.
+
+**Analytics cache.** Derived endpoints (`/api/dosaggio`, `/api/refills`, `/api/liquids_consumption`) go through `_analytics_cached()` (60s TTL), invalidated on every FSM transition and every manual dose/refill. Underlying data only changes on those events.
+
+## Config & persistence
+
+All runtime config + logs live in `<repo>/config/` (anchored to `main.py`'s location, **not** CWD — App Lab launches from varying directories). The dir is gitignored except `.gitkeep`; files are auto-generated. `config_manager.py` holds `DEFAULT_CONFIG` and deep-merges the on-disk `config.json` over it, so adding a default there is enough — old config files keep working. Calibration: `phdata.txt` (pH 2-point), `ec_calibration` block in config (EC 2-point). When the config dir is read-only, UI edits stay in memory and are lost on restart (logged at boot).
+
+## Frontend (`assets/app.js`, single file)
+
+All tabs are pre-built in the DOM at load; "is this tab visible?" is `tab.classList.contains('active')`, not DOM presence. Two consequences the code is careful about:
+- Don't refetch/redraw for hidden tabs. Charts on hidden tabs set `_pendingUpdate` and flush on `switchTab`; socket handlers gate on the active tab.
+- Config inputs are populated only on tab entry. The 7s `reconcileSystemState()` tick updates **status text only**, never input values — otherwise it overwrites what the user is typing. Card renderers (liquids, PID) update in-place and only full-rebuild when a `_*CardsStale` flag is set (after a server-confirmed save).
+
+`changelog.md` documents past UI bugs and their fixes in detail — useful context before touching dosing/FSM display logic.
+
+## Reference docs
+
+- `README.md` — hardware pinout, sensor/actuator tables, install steps, API table.
+- `PRODUCT.md` — user, design principles, accessibility (WCAG AA, `prefers-reduced-motion`).
+- `LIQUIDI_DESIGN.md` / `LIQUIDI_FASE2_TEST.md` — liquids area + PID/predictive model design and test plan.
+- `wiki/` + `WIKI.md` — local UNO Q knowledge base (datasheet, chips, Bridge RPC). Grep here before searching online for board specifics.
+
+## Project map (file index)
+
+Use this as the lookup table when locating a file to answer a request. Dirs
+marked *generated* are tooling/build caches — never project code; their
+contents are intentionally not enumerated.
+
+**Keep this map in sync.** Whenever a file or directory is added, removed,
+renamed, or changes purpose, update the tree below in the *same* change so it
+always reflects the current state of the repo. New top-level *generated*
+caches: add the folder line; don't enumerate inside.
+
+```
+.
+├── CLAUDE.md                 — this file: project guide + the file index below
+├── README.md                 — hardware pinout, sensor/actuator tables, install, API table
+├── PRODUCT.md                — target user, design principles, accessibility (WCAG AA)
+├── LIQUIDI_DESIGN.md         — liquids area + PID/predictive model design
+├── LIQUIDI_FASE2_TEST.md     — PID/predictive phase-2 test plan
+├── changelog.md              — past UI/FSM bugs + fixes (read before touching dosing/FSM display)
+├── WIKI.md                   — entry index for the wiki/ UNO Q knowledge base
+├── LICENSE                   — project license
+├── app.yaml                  — App Lab manifest (name IDROPONICA; bricks dbstorage_tsstore, web_ui)
+├── litime_reader.ino         — parked Arduino BLE prototype; protocol reference ported to python/litime_battery.py (NOT compiled — MCU has no BLE)
+├── .gitignore                — VCS ignore rules (config/ except .gitkeep, caches, venv)
+├── .mcp.json                 — MCP server config for Claude Code
+├── claude-flow.config.json   — claude-flow tooling config
+├── content.md                — generated: UNO Q User Manual dump (wiki vault source cache)
+├── hot.md                    — generated: "hot cache" summary of the UNO Q wiki vault
+├── index.md                  — generated: index of the UNO Q wiki vault
+│
+├── python/                   — MPU brain (Debian Linux): FSM, dosing/PID, REST + Socket.IO
+│   ├── main.py               — entry; FSM main_loop(), REST/Socket.IO handlers, enter_state()
+│   ├── config_manager.py     — DEFAULT_CONFIG + deep-merge of config/config.json
+│   ├── time_manager.py       — layered time: internet → RTC → extrapolation → system clock
+│   ├── liquids_manager.py    — liquids/nutrient inventory + consumption tracking
+│   ├── pid_controller.py     — PID dosing controller
+│   ├── predictive_model.py   — predictive dosing model
+│   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json)
+│   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
+│   ├── litime_battery.py     — LiTime battery state: snapshot() reads config/battery_state.json (+ frame parser, SIM writer) → /api/system_status battery card
+│   ├── litime_host_read.py   — one-shot BLE reader run ON THE HOST via cron (container has no D-Bus); writes config/battery_state.json
+│   ├── DFRobot_PH.py         — vendored pH sensor driver
+│   ├── requirements.txt      — pip deps App Lab installs in the on-device container venv (bleak)
+│   ├── requirements_sim.txt  — SIM-only pip deps (Flask, flask-socketio, requests)
+│   ├── sim/                  — SIM_MODE mocks for arduino.* libs (no hardware)
+│   │   ├── __init__.py
+│   │   ├── app.py            — MockApp (App.run shim)
+│   │   ├── bridge.py         — MockBridge (sensor drift + actuator effects)
+│   │   ├── tsstore.py        — MockTimeSeriesStore (int-ms timestamps)
+│   │   └── webui.py          — MockWebUI
+│   ├── .venv/                — generated: local SIM virtualenv
+│   ├── __pycache__/          — generated: Python bytecode cache
+│   └── .claude-flow/         — generated: claude-flow per-dir artifacts
+│
+├── sketch/                   — MCU firmware (STM32U585, C++/Zephyr), hardware only
+│   ├── sketch.ino            — main firmware; Bridge.provide_safe() contract (~line 381)
+│   ├── sketch.yaml           — App Lab profile/libs (fqbn arduino:zephyr:unoq)
+│   ├── ds1302.h              — vendored DS1302 RTC driver
+│   ├── ntc_temp.h            — vendored NTC temperature driver
+│   ├── ssd1306_i2c_min.h     — vendored SSD1306 OLED driver (minimal)
+│   ├── oled_display.h        — OLED display helpers
+│   ├── lcd_i2c.h             — I2C LCD driver
+│   ├── ultrasonic_level.h    — vendored ultrasonic level driver
+│   └── .claude-flow/         — generated: claude-flow per-dir artifacts
+│
+├── assets/                   — web UI served by the web_ui brick
+│   ├── index.html            — UI shell; all tabs pre-built in the DOM at load
+│   ├── app.js                — entire frontend (single file): tabs, charts, socket handlers
+│   ├── style.css             — UI styles
+│   ├── fonts/                — Open Sans + Roboto Mono (ttf/woff2 + OFL) + fonts.css
+│   ├── img/                  — favicon, info/nodata SVGs, Arduino logo (+ .license)
+│   ├── libs/                 — vendored JS: Chart.js 4.5.1, chartjs annotation plugin, socket.io
+│   └── .claude-flow/         — generated: claude-flow per-dir artifacts
+│
+├── config/                   — runtime config + logs (gitignored except .gitkeep; auto-generated)
+│   ├── .gitkeep
+│   ├── config.json           — main config (merged over DEFAULT_CONFIG)
+│   ├── liquids_config.json   — liquids inventory config
+│   ├── pid_config.json       — PID params
+│   ├── pid_queue.json        — queued PID dose operations
+│   ├── fsm_history.json      — persisted FSM event log
+│   ├── refill_history.json   — persisted refill event log
+│   ├── battery_state.json    — latest LiTime reading (written by host cron / SIM, read by litime_battery.snapshot())
+│   └── phdata.txt            — pH 2-point calibration data
+│
+├── docs/                     — documentation images
+│   ├── assets/               — dashboard_mockup.png
+│   └── docs_assets/          — climate-monitoring / hardware-setup / launch-app PNGs (+ .license)
+│
+├── data/                     — generated: time-series data store
+│   ├── sim_tsdata.db         — SIM SQLite time-series DB
+│   └── influx-data/          — InfluxDB data dir
+│
+├── wiki/                     — local UNO Q knowledge base; grep before web (full index: WIKI.md / wiki/index.md)
+│   ├── index.md              — wiki index
+│   ├── concepts/             — concept pages (Bridge-RPC, Bricks, Power-Management, ...)
+│   ├── domains/              — domain pages (Hardware, Software, Communication, Power, ...)
+│   ├── entities/             — entity pages (QRB2210, STM32U585, ANX7625, JANALOG, ...)
+│   ├── sources/              — source docs (datasheets, App Lab guides, Bridge API, ...)
+│   └── meta/                 — wiki meta (placeholder)
+│
+└── (generated tooling caches — not project code, contents not tracked here)
+    ├── .claude/              — Claude Code: settings(.local).json, launch.json (sim preview), agents/, commands/, skills/, helpers/, memory.db
+    ├── .agents/              — ruflo agent skills cache
+    ├── .claude-flow/         — claude-flow sessions/ + data/
+    ├── .codex/               — codex config.toml + hooks.json
+    ├── .trunk/               — Trunk linter cache
+    └── .DS_Store             — macOS Finder metadata (also nested in some dirs)
+```
+
+<!-- headroom:learn:start -->
+## Headroom Learned Patterns
+*Auto-generated by `headroom learn` on 2026-06-26 — do not edit manually*
+
+### Project Structure
+*~30,000 tokens/session saved*
+- Python controller lives in `python/`: `main.py` (primary, ~all FSM/HTTP logic) plus `fsm_log.py`, `refill_log.py`, `config_manager.py`, `litime_battery.py`, `predictive_model.py`.
+- `main.py` is the #1 token sink: a single edit session re-Read it 20+ times in 0.3–7KB slices (~18M input tokens). When doing a multi-edit pass, Read one large contiguous range covering all edit sites, then Edit against it — don't re-Read per edit. Use `ctx_execute_file`/`grep -n main.py` to map line ranges first.
+- Project root: `/Users/walter/Documents/PJT_IDRO/idroponica`.
+
+### Environment
+*~4,000 tokens/session saved*
+- HTTP testing against the local controller: both `curl`/`wget` (intercepted, times out) AND inline `python3 - <<PY` urllib POST calls fail against localhost — use `mcp__plugin_context-mode_context-mode__ctx_execute(language, code)` to make the request and print only the result.
+- Runtime is `python3` (Homebrew Python 3.14); validate edits with `python3 -m py_compile main.py`. Before unit-testing a log module, check its constructor with `grep -n 'def __init__' fsm_log.py` — signatures (e.g. no `db=` kwarg) bite otherwise.
+
+### Commands
+*~7,000 tokens/session saved*
+- Run the controller in simulation from the `python/` dir: `SIM_MODE=1 SIM_PORT=50NN python3 main.py > /tmp/idro_sim.log 2>&1 &` then poke the API; tear down with `pkill -f "SIM_MODE=1"`.
+- Edits and greps are run from inside `python/` (paths are relative there, e.g. `grep -n ... main.py`).
+
+### Competitor Research
+*~400,000 tokens/session saved*
+- Competitive landscape already researched (2026-06-26): Bluelab, Atlas Scientific, Growlink (commercial); Simple-Hydroponics-Arduino/Hydruino (open-source) — do NOT re-fetch, use `ctx_search source:"Bluelab"` etc. to recall indexed results
+- Enhancement ideas report was delivered to team-lead via SendMessage; skip re-research unless user explicitly requests a refresh
+
+### Architecture
+*~8,000 tokens/session saved*
+- FSM-based controller: key symbols are `fsm_lock`, `enter_state`, `error_state`, `manual_op`, `save_config`, `main_loop`, `on_error_reset`, `provide_safe`
+- When auditing state transitions, search all of these in one `ctx_batch_execute` grep pass rather than issuing multiple `ctx_search` calls per symbol group
+
+<!-- headroom:learn:end -->

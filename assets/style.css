@@ -5,7 +5,8 @@
  * MyHydroponic dashboard theme: instrument-grade, dark/light, quiet motion.
  */
 
-@import url('fonts/fonts.css');
+/* fonts.css è caricato via <link> in index.html: l'@import qui creava un
+   round-trip seriale (style.css scaricato → poi scoperta dei font). */
 
 /* ================================================================
  *  CSS CUSTOM PROPERTIES (THEMING)
@@ -539,14 +540,16 @@ body {
  * ================================================================ */
 
 .tabs {
-    display: inline-flex;
+    /* flex-wrap (niente scroll): su schermi stretti le tab vanno a capo su più
+       righe invece di scorrere, così sono SEMPRE tutte visibili senza barra. */
+    display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     background: var(--bg-tabs);
     border: 1px solid var(--border-tab);
     border-radius: 10px;
     padding: 3px;
     margin-bottom: 16px;
-    overflow-x: auto;
     transition: background-color 0.35s ease, border-color 0.35s ease;
 }
 
@@ -1041,6 +1044,22 @@ body {
     opacity: 0.4;
     cursor: not-allowed;
     transform: none;
+}
+
+/* Default per i .btn-dose SENZA modificatore colore (-ph/-ec): i pulsanti
+   utility come i pump-test 5/10/30s e "Registra rabbocco". Senza questa
+   regola ereditavano lo sfondo grigio di default del browser con testo
+   bianco (--text-on-color): illeggibile. Stile outline volutamente quieto:
+   sono azioni di calibrazione, non devono competere coi pulsanti di
+   dosaggio primari (arancio/verde). */
+.btn-dose:not(.btn-dose-ph):not(.btn-dose-ec) {
+    background: var(--bg-input);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.btn-dose:not(.btn-dose-ph):not(.btn-dose-ec):hover:not(:disabled) {
+    background: var(--accent-glow);
 }
 
 .btn-dose-ph {
@@ -1709,6 +1728,51 @@ body {
 }
 .sysinfo-conn { color: var(--state-neutral); font-weight: 700; }
 
+/* Battery card (System tab) */
+.battery-conn {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-left: 8px;
+    vertical-align: middle;
+}
+.battery-conn.on  { color: var(--state-neutral); background: var(--state-neutral-bg); }
+.battery-conn.off { color: var(--state-warn);    background: var(--state-warn-bg);    }
+.battery-soc-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0 14px;
+}
+.battery-soc-bar {
+    flex: 1;
+    height: 16px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    border-radius: 4px;
+    overflow: hidden;
+}
+.battery-soc-fill {
+    height: 100%;
+    width: 0;
+    background: var(--state-neutral);
+    transition: width 0.4s ease;
+}
+.battery-soc-fill.mid { background: var(--state-warn); }
+.battery-soc-fill.low { background: var(--state-danger); }
+.battery-soc-label {
+    font-family: 'Roboto Mono', monospace;
+    font-weight: 700;
+    font-size: 16px;
+    min-width: 48px;
+    text-align: right;
+    color: var(--text-primary);
+}
+.battery-grid { margin-top: 4px; }
+
 /* Schedule hours visualization */
 .schedule-hours {
     display: flex;
@@ -1823,8 +1887,7 @@ body {
     .arduino-logo { height: 16px; }
     .status-value-lg { font-size: 24px; padding: 5px 14px; }
     .state-progress-wrap { width: 180px; }
-    .tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    .tab { padding: 8px 12px; font-size: 11px; min-height: 36px; }
+    .tab { padding: 7px 10px; font-size: 11px; min-height: 34px; }
     .kpi-value { font-size: 20px; }
     .actions { flex-wrap: wrap; gap: 6px; }
     .btn { padding: 8px 12px; font-size: 11px; min-height: 36px; }

@@ -20,12 +20,18 @@ def init(shared_bridge):
 MAX_RTC_DRIFT_SEC = 5 * 60
 NET_SYNC_INTERVAL_SEC = 10 * 60
 RTC_SYNC_INTERVAL_SEC = 60
+# Backoff dopo un sync internet fallito: senza questo, OGNI chiamata a
+# get_current_time() ritentava l'intera catena bloccante (2 timeout NTP da
+# 1.5s + 2s HTTP ≈ 5s) finché la rete non tornava — FSM e API congelate.
+NET_RETRY_AFTER_FAIL_SEC = 60
 
 _last_valid_dt: datetime.datetime | None = None
 _last_valid_ts: float = 0.0           # time.time() quando _last_valid_dt è stato salvato
 _last_net_sync_ts: float = 0.0
+_last_net_fail_ts: float = 0.0
 _last_rtc_sync_ts: float = 0.0
 _rtc_reliable: bool = True  # False se l'RTC ha drift e scrittura fallita
+_last_source: str = "none"  # ultima sorgente servita: net | rtc | extrapolated | system
 
 
 def read_rtc_datetime() -> datetime.datetime | None:
@@ -134,13 +140,17 @@ def get_internet_time() -> datetime.datetime | None:
 
 
 def get_current_time() -> datetime.datetime:
-    global _last_valid_dt, _last_valid_ts, _last_net_sync_ts, _last_rtc_sync_ts, _rtc_reliable
+    global _last_valid_dt, _last_valid_ts, _last_net_sync_ts, _last_net_fail_ts, \
+           _last_rtc_sync_ts, _rtc_reliable, _last_source
 
     now_local = datetime.datetime.now(tz)
     now_ts = time.time()
 
     # 1) prova sync internet ogni NET_SYNC_INTERVAL_SEC
-    if now_ts - _last_net_sync_ts > NET_SYNC_INTERVAL_SEC:
+    #    (ma dopo un fallimento aspetta NET_RETRY_AFTER_FAIL_SEC prima di ritentare:
+    #     la catena NTP+HTTP è bloccante fino a ~5s)
+    if (now_ts - _last_net_sync_ts > NET_SYNC_INTERVAL_SEC
+            and now_ts - _last_net_fail_ts > NET_RETRY_AFTER_FAIL_SEC):
         net_dt = get_internet_time()
         if net_dt is not None:
             _last_net_sync_ts = now_ts
@@ -169,9 +179,11 @@ def get_current_time() -> datetime.datetime:
                 _rtc_reliable = False
                 write_rtc_datetime(net_dt)
 
+            _last_source = "net"
             return net_dt
         else:
-             _log_net_error_once("[NETTIME] Sync fallito")
+            _last_net_fail_ts = now_ts
+            _log_net_error_once("[NETTIME] Sync fallito")
 
     # 2) Sync RTC se serve (ogni RTC_SYNC_INTERVAL_SEC) — solo se RTC è affidabile
     if _rtc_reliable and (_last_valid_dt is None or (now_ts - _last_rtc_sync_ts > RTC_SYNC_INTERVAL_SEC)):
@@ -180,16 +192,46 @@ def get_current_time() -> datetime.datetime:
             _last_valid_dt = rtc_dt
             _last_valid_ts = now_ts
             _last_rtc_sync_ts = now_ts
+            _last_source = "rtc"
             return rtc_dt
 
     # 3) fallback: ultima valida + tempo trascorso
     if _last_valid_dt is not None:
         elapsed = now_ts - _last_valid_ts
+        _last_source = "extrapolated"
         return _last_valid_dt + datetime.timedelta(seconds=elapsed)
 
     # 4) fallback finale: system time
     _log_fallback_once("[TIME] Nessuna sorgente affidabile → uso system time")
+    _last_source = "system"
     return now_local
+
+
+def get_cached_time() -> datetime.datetime:
+    """
+    Ora corrente SENZA alcun I/O (niente rete, niente RPC verso l'MCU):
+    ultima sorgente valida + tempo trascorso, altrimenti system time.
+    Da usare negli handler HTTP (es. /api/system_status) dove un sync
+    bloccante congelerebbe la risposta per secondi.
+    """
+    if _last_valid_dt is not None:
+        return _last_valid_dt + datetime.timedelta(seconds=time.time() - _last_valid_ts)
+    return datetime.datetime.now(tz)
+
+
+def debug_status() -> dict:
+    """Stato interno per /api/debug/time (solo lettura, nessun side effect)."""
+    now_ts = time.time()
+    return {
+        "rtc_reliable": _rtc_reliable,
+        "last_source": _last_source,
+        "last_valid_dt": _last_valid_dt.isoformat() if _last_valid_dt else None,
+        "last_valid_age_sec": round(now_ts - _last_valid_ts) if _last_valid_dt else None,
+        "last_net_sync_age_sec": round(now_ts - _last_net_sync_ts) if _last_net_sync_ts else None,
+        "last_net_fail_age_sec": round(now_ts - _last_net_fail_ts) if _last_net_fail_ts else None,
+        "net_sync_interval_sec": NET_SYNC_INTERVAL_SEC,
+        "net_retry_after_fail_sec": NET_RETRY_AFTER_FAIL_SEC,
+    }
 
 # Simple rate-limiting for errors
 _last_rtc_err_time = 0

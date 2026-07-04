@@ -74,13 +74,22 @@ void oledInit()
 
 static void oledEnsureReady(const char *ctx)
 {
-  if (!lcdReady)
-  {
-    Monitor.print("[OLED] Non pronto, reinit (");
-    Monitor.print(ctx);
-    Monitor.println(")");
-    oledInit();
-  }
+  if (lcdReady)
+    return;
+  // Rate-limit: il re-init completo (recovery I2C + 2x begin con timeout HAL)
+  // può bloccare per centinaia di ms DENTRO la callback RPC. Con l'OLED guasto
+  // e lcd_show_status() chiamato ad ogni ciclo FSM, senza limite ogni RPC
+  // pagava il costo dell'init fallito, degradando tutto il bridge.
+  // Max un tentativo al minuto; il recovery di fondo resta in loop() (5 min).
+  static uint32_t _lastReinitMs = 0;
+  uint32_t now = millis();
+  if (_lastReinitMs != 0 && (now - _lastReinitMs) < 60000UL)
+    return;
+  _lastReinitMs = now;
+  Monitor.print("[OLED] Non pronto, reinit (");
+  Monitor.print(ctx);
+  Monitor.println(")");
+  oledInit();
 }
 
 // Aggiorna zona STATO (callback Bridge: "oled_set_state")

@@ -350,16 +350,21 @@ def _pair_before_after(measure_before: str, measure_after: str,
                                               and math.isnan(s[2]))}
     after_ts = sorted(after_map.keys())
     pairs = []
-    used = set()
-    for s in rows_b:
+    # Two-pointer O(n) come in _build_dosaggio: entrambe le serie sono in
+    # ordine cronologico, l'indice sugli after avanza solo in avanti (prima
+    # si riscandiva l'intera lista per ogni before: O(n²)).
+    a_idx = 0
+    n_after = len(after_ts)
+    for s in sorted(rows_b, key=lambda r: r[1]):
         bts, bval = s[1], s[2]
         if bval is None or (isinstance(bval, float) and math.isnan(bval)):
             continue
-        # Primo after con ts > bts (non già usato)
-        nxt = next((t for t in after_ts if t > bts and t not in used), None)
-        if nxt is None:
-            continue
-        used.add(nxt)
+        while a_idx < n_after and after_ts[a_idx] <= bts:
+            a_idx += 1
+        if a_idx >= n_after:
+            break
+        nxt = after_ts[a_idx]
+        a_idx += 1
         pairs.append((bts, float(bval), float(after_map[nxt])))
     return pairs
 

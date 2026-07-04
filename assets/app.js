@@ -235,13 +235,26 @@ function switchTab(tab) {
     // Stop dose refresh when leaving dosaggi tab
     stopDoseRefresh();
 
+    if (tab.isLive) {
+        // Flush dei ridisegni rimandati mentre il tab Live era nascosto
+        Object.values(charts['live'] || {}).forEach(o => {
+            if (o.chart && o._pendingUpdate) {
+                o.chart.update();
+                o._pendingUpdate = false;
+            }
+        });
+    }
+
     if (!tab.isLive && !tab.isDosaggi && !tab.isSettings) {
         loadHistoricalTab(tab);
     } else if (tab.isDosaggi) {
+        _liquidsCardsStale = true;   // all'ingresso ri-sincronizza anche gli input
+        _pidCardsStale = true;
         loadDosaggiTab();
         startDoseRefresh();
     } else if (tab.isSettings) {
         loadSystemStatus();
+        loadFsmHistory();
     }
 }
 
@@ -850,7 +863,8 @@ function initSocketIO() {
     socket.on('state_changed', (msg) => {
         const statusEl = document.getElementById('system-status');
         if (statusEl && msg.state) {
-            statusEl.textContent = msg.state;
+            // detail = "pH" | "EC": durante DOSING mostra cosa sta correggendo
+            statusEl.textContent = msg.detail ? `${msg.state} · ${msg.detail}` : msg.state;
             statusEl.className = 'status-value ' + msg.state;
         }
         // Avvia timer dal punto zero (transizione appena avvenuta)
@@ -894,12 +908,15 @@ function initSocketIO() {
 
     // Liquids realtime updates (snapshot completo o singolo dispense)
     socket.on('liquids_update', (msg) => {
-        // Aggiorna i livelli bottiglie ad OGNI dosaggio (auto o manuale), anche se la
-        // tab Dosing non è in primo piano. Prima il refresh avveniva solo a tab attiva:
-        // così, durante il dosaggio automatico mentre si guardava un'altra tab, il
-        // livello del liquido non veniva più tracciato finché non si rientrava.
-        if (document.getElementById('liquids-cards')) {
-            loadLiquids();
+        // Refetch solo con il tab Dosing visibile. Il guard precedente
+        // (#liquids-cards presente nel DOM) era SEMPRE vero perché tutte le
+        // tab sono pre-costruite all'avvio: ogni dosaggio faceva partire un
+        // fetch /api/liquids anche da client fermi su altre tab. Rientrando
+        // nel tab i dati vengono comunque ricaricati (switchTab → loadDosaggiTab),
+        // quindi fuori tab non serve fare nulla.
+        const dosTab = document.getElementById('tab-dosaggi');
+        if (dosTab && dosTab.classList.contains('active')) {
+            scheduleDosaggiRefresh();
         }
     });
 
@@ -923,14 +940,12 @@ function initSystemInfo() {
     // rete) un indicatore restava "congelato" su uno stato vecchio mentre gli altri
     // avanzavano — es. header IDLE, barra "Irrigazione" attiva, pannello MIXING.
     // Ogni 7s ri-allineiamo tutto dall'unica fonte autorevole /api/system_status.
-    setInterval(() => {
-        const settingsTab = document.getElementById('tab-settings');
-        if (settingsTab && settingsTab.classList.contains('active')) {
-            loadSystemStatus();        // refresh completo (config + FSM history) sul tab System
-        } else {
-            reconcileSystemState();    // refresh leggero (stato + pompe + pulsanti) altrove
-        }
-    }, 7000);
+    // Sempre e solo il refresh LEGGERO: il precedente loadSystemStatus() completo
+    // sul tab System riscriveva ogni 7s anche i valori degli input di
+    // configurazione, cancellando quello che l'utente stava digitando. Gli input
+    // vengono popolati solo all'ingresso del tab (switchTab → loadSystemStatus);
+    // la striscia di stato (uptime, elapsed, ...) è aggiornata da reconcile.
+    setInterval(reconcileSystemState, 7000);
 }
 
 /* Refresh leggero della sola sezione "stato": header FSM, barra pompe, pulsanti
@@ -943,16 +958,75 @@ async function reconcileSystemState() {
         const data = await resp.json();
         if (data.state) {
             const statusEl = document.getElementById('system-status');
-            if (statusEl) { statusEl.textContent = data.state; statusEl.className = 'status-value ' + data.state; }
+            if (statusEl) {
+                statusEl.textContent = data.state_detail ? `${data.state} · ${data.state_detail}` : data.state;
+                statusEl.className = 'status-value ' + data.state;
+            }
             initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
             updateActionButtons(data.state);
         }
         if (data.pumps) updatePumpStatus(data.pumps);
         const nextEl = document.getElementById('next-irrig-text');
         if (nextEl && data.next_irrigation) nextEl.textContent = data.next_irrigation;
+
+        // Striscia di stato del tab System (uptime, elapsed, ...): da quando il
+        // tick dei 7s non chiama più loadSystemStatus completo, è reconcile a
+        // tenerla aggiornata. Solo testo, mai gli input di configurazione.
+        const el = (id) => document.getElementById(id);
+        if (el('sys-state')) el('sys-state').textContent = data.state;
+        if (el('sys-uptime') && data.uptime_sec != null) {
+            const hrs = Math.floor(data.uptime_sec / 3600);
+            const mins = Math.floor((data.uptime_sec % 3600) / 60);
+            el('sys-uptime').textContent = `${hrs}h ${mins}m`;
+        }
+        if (el('sys-state-elapsed') && data.state_elapsed_sec != null) {
+            const eSec = data.state_elapsed_sec;
+            el('sys-state-elapsed').textContent = eSec > 60 ? `${Math.floor(eSec / 60)}m ${eSec % 60}s` : `${eSec}s`;
+        }
+        if (el('sys-next-irrig')) el('sys-next-irrig').textContent = data.next_irrigation;
+        if (el('sys-interval') && data.sensor_interval != null) el('sys-interval').textContent = `${data.sensor_interval}s`;
+        // Batteria: solo display, mai input → ok aggiornarla nel tick dei 7s.
+        updateBatteryCard(data.battery);
     } catch (e) {
         /* silenzioso: la prossima iterazione riproverà */
     }
+}
+
+/* Aggiorna la card batteria del tab System. No-op se la card non è ancora
+   nel DOM (tab non costruito) o i dati mancano. */
+function updateBatteryCard(b) {
+    const el = (id) => document.getElementById(id);
+    if (!el('batt-soc')) return;
+    const conn = el('batt-conn');
+    if (!b || b.available === false) {
+        if (conn) { conn.textContent = 'non disponibile'; conn.className = 'battery-conn off'; }
+        if (el('batt-updated')) el('batt-updated').textContent = b && b.error ? `Errore: ${b.error}` : 'BLE non disponibile';
+        return;
+    }
+    const stale = b.age_sec == null || b.age_sec > 150;   // host-reader gira ~1/min
+    const online = !!b.connected && !stale;
+    if (conn) { conn.textContent = online ? 'connessa' : 'offline'; conn.className = 'battery-conn ' + (online ? 'on' : 'off'); }
+
+    const soc = b.soc;
+    if (el('batt-soc')) el('batt-soc').textContent = soc != null ? `${soc}%` : '--%';
+    const fill = el('batt-soc-fill');
+    if (fill) {
+        const pct = soc != null ? Math.max(0, Math.min(100, soc)) : 0;
+        fill.style.width = pct + '%';
+        fill.className = 'battery-soc-fill' + (soc != null && soc <= 20 ? ' low' : (soc != null && soc <= 40 ? ' mid' : ''));
+    }
+    const f = (v, u, d) => v == null ? '--' : `${Number(v).toFixed(d)} ${u}`;
+    if (el('batt-voltage')) el('batt-voltage').textContent = f(b.voltage, 'V', 2);
+    if (el('batt-current')) el('batt-current').textContent = f(b.current, 'A', 2);
+    if (el('batt-power'))   el('batt-power').textContent   = f(b.power, 'W', 1);
+    if (el('batt-cap'))     el('batt-cap').textContent =
+        b.cap_remaining_ah == null ? '--'
+        : `${Number(b.cap_remaining_ah).toFixed(1)} / ${b.cap_full_ah != null ? Number(b.cap_full_ah).toFixed(0) : '--'} Ah`;
+    if (el('batt-soh'))     el('batt-soh').textContent    = b.soh == null ? '--' : `${b.soh}%`;
+    if (el('batt-cycles'))  el('batt-cycles').textContent = b.cycles == null ? '--' : b.cycles;
+    if (el('batt-updated')) el('batt-updated').textContent =
+        b.error ? `Errore: ${b.error}`
+        : (b.age_sec != null ? `Aggiornato ${Math.round(b.age_sec)}s fa` : 'In attesa di dati…');
 }
 
 /* ================================================================
@@ -1082,8 +1156,14 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
 
         if (!obj.chart) {
             obj.chart = newChart(obj.canvas.getContext('2d'), obj, obj.sensorKey);
-        } else {
+        } else if (obj.canvas.offsetParent !== null) {
             obj.chart.update();
+        } else {
+            // Canvas in un tab nascosto (display:none → offsetParent null):
+            // i dati sono già accodati, il ridisegno è inutile finché non si
+            // torna sul tab. Prima OGNI campione socket ridisegnava i 6 grafici
+            // Live anche guardando tutt'altra tab. Flush al rientro (switchTab).
+            obj._pendingUpdate = true;
         }
     }
 }
@@ -1213,6 +1293,24 @@ function buildSettingsHTML() {
                 <div class="setting-row"><label>Campioni mediana</label><input type="number" step="1" min="1" id="cfg-level-median" value="3"></div>
                 <p class="setting-hint">La distanza cresce quando la vasca si svuota: refill &gt; pieno, vuota &gt; piena.</p>
                 <button class="btn btn-save" onclick="saveLevelSensor()">Save livello vasca</button>
+            </div>
+
+            <!-- batteria LiTime (BLE, sola lettura) -->
+            <div class="settings-section" id="battery-section">
+                <h3>Batteria LiTime <span class="battery-conn" id="batt-conn">--</span></h3>
+                <div class="battery-soc-wrap">
+                    <div class="battery-soc-bar"><div class="battery-soc-fill" id="batt-soc-fill"></div></div>
+                    <span class="battery-soc-label" id="batt-soc">--%</span>
+                </div>
+                <div class="sysinfo-grid battery-grid">
+                    <div class="sysinfo-item"><span class="sysinfo-label">Tensione</span><span class="sysinfo-value" id="batt-voltage">--</span></div>
+                    <div class="sysinfo-item"><span class="sysinfo-label">Corrente</span><span class="sysinfo-value" id="batt-current">--</span></div>
+                    <div class="sysinfo-item"><span class="sysinfo-label">Potenza</span><span class="sysinfo-value" id="batt-power">--</span></div>
+                    <div class="sysinfo-item"><span class="sysinfo-label">Capacità</span><span class="sysinfo-value" id="batt-cap">--</span></div>
+                    <div class="sysinfo-item"><span class="sysinfo-label">SOH</span><span class="sysinfo-value" id="batt-soh">--</span></div>
+                    <div class="sysinfo-item"><span class="sysinfo-label">Cicli</span><span class="sysinfo-value" id="batt-cycles">--</span></div>
+                </div>
+                <p class="setting-hint" id="batt-updated">In attesa di dati…</p>
             </div>
 
             <!-- schedule -->
@@ -1349,6 +1447,9 @@ async function loadSystemStatus() {
             if (el('cfg-level-median'))    el('cfg-level-median').value    = ls.median_samples;
         }
 
+        // Batteria LiTime (sola lettura)
+        updateBatteryCard(data.battery);
+
         // Schedule hours — chip cliccabili
         const container = el('schedule-hours');
         if (container && data.watering_hours) {
@@ -1357,27 +1458,26 @@ async function loadSystemStatus() {
         }
 
         bindExportButtons();
-
-        // FSM history table (now lives in System tab). Fetch solo quando il tab System
-        // è attivo: il refresh leggero di stato gira ogni 7s su tutte le tab e non deve
-        // trascinarsi dietro una query storica inutile fuori dal tab System.
-        const fsmTbody = el('fsm-tbody');
-        const _settingsActive = (el('tab-settings') || {}).classList?.contains('active');
-        if (fsmTbody && _settingsActive) {
-            const fsmRaw = await fetchFsmHistory(7);
-            fsmData = (fsmRaw || [])
-                .filter(r => !(r.state === 'IDLE' && r.duration_min !== null && r.duration_min > 60))
-                .map(r => ({
-                    ts:       r.ts,
-                    state:    FSM_STATES_BY_NAME[r.state] || { name: r.state },
-                    duration: r.duration_min !== null ? String(r.duration_min) : '--',
-                }));
-            fsmPage = 0;
-            renderFSMTable();
-        }
     } catch (e) {
         console.log('System status fetch error:', e.message);
     }
+}
+
+/* Carica la tabella FSM history. Chiamata SOLO all'ingresso del tab System:
+   gli aggiornamenti successivi arrivano in real-time dal socket state_changed
+   (vedi initSocketIO), quindi non serve ripeterla nel refresh dei 7s — prima
+   ogni tick rifaceva una query storica completa lato server. */
+async function loadFsmHistory() {
+    const fsmRaw = await fetchFsmHistory(7);
+    fsmData = (fsmRaw || [])
+        .filter(r => !(r.state === 'IDLE' && r.duration_min !== null && r.duration_min > 60))
+        .map(r => ({
+            ts:       r.ts,
+            state:    FSM_STATES_BY_NAME[r.state] || { name: r.state },
+            duration: r.duration_min !== null ? String(r.duration_min) : '--',
+        }));
+    fsmPage = 0;
+    renderFSMTable();
 }
 
 /* ── helpers save ──────────────────────────────────────────────── */
@@ -1567,6 +1667,52 @@ async function loadLiquids() {
     }
 }
 
+/* Valori dinamici delle card bottiglia, condivisi tra build e update in-place. */
+function _bottleCardDynamics(b) {
+    const lvl = b.level_pct != null ? b.level_pct : 0;
+    return {
+        lvlPct: lvl,
+        lvlClass: lvl < 15 ? 'liquids-bar-critical'
+                : lvl < 35 ? 'liquids-bar-warn'
+                : 'liquids-bar-ok',
+        pct: `${lvl.toFixed(1)}%`,
+        ml: `${(b.current_level_ml ?? 0).toFixed(0)} / ${(b.bottle_volume_ml ?? 0).toFixed(0)} ml`,
+        conc: (b.concentration_g_l_estimated != null ? `${b.concentration_g_l_estimated} g/L` : '—')
+            + ` <span class="badge ${
+                  b.concentration_source === 'theoretical' ? 'badge-theo'
+                : b.concentration_source === 'measured'    ? 'badge-meas'
+                : 'badge-emp'}">${
+                  b.concentration_source === 'theoretical' ? 'teorico'
+                : b.concentration_source === 'measured'    ? 'misurato'
+                : 'empirico'}</span>`,
+        flow: `${(b.pump_flow_ml_min ?? 0).toFixed(2)} ml/min <span class="badge ${
+                  b.pump_flow_source === 'calibrated' ? 'badge-meas' : 'badge-theo'}">${
+                  b.pump_flow_source === 'calibrated' ? 'calibrato' : 'default'}</span>`,
+        lastRefill: b.last_refill_ts ? fmtTs(b.last_refill_ts) : 'mai registrato',
+        autonomy: b.autonomy
+            ? `${b.autonomy.days_remaining} gg (consumo ~${b.autonomy.avg_ml_per_day} ml/d)`
+            : '—',
+    };
+}
+
+function _updateBottleCard(card, b) {
+    const dyn = _bottleCardDynamics(b);
+    const fill = card.querySelector('.liquids-level-fill');
+    if (fill) {
+        fill.className = 'liquids-level-fill ' + dyn.lvlClass;
+        fill.style.width = dyn.lvlPct + '%';
+    }
+    card.querySelectorAll('[data-lv]').forEach(elx => {
+        const k = elx.dataset.lv;
+        if (k === 'conc' || k === 'flow') elx.innerHTML = dyn[k];
+        else if (dyn[k] !== undefined) elx.textContent = dyn[k];
+    });
+}
+
+// true → al prossimo renderLiquidsCards ricostruisce le card da zero
+// (ingresso tab o dopo un salvataggio: input ri-sincronizzati dal server)
+let _liquidsCardsStale = false;
+
 function renderLiquidsCards() {
     const root = document.getElementById('liquids-cards');
     if (!root) return;
@@ -1576,31 +1722,24 @@ function renderLiquidsCards() {
     }
     const bottles = _liquidsState.bottles;
     const ids = Object.keys(bottles);
+
+    // Update in-place quando possibile: il rebuild integrale ad ogni
+    // liquids_update richiudeva il <details> di configurazione e cancellava
+    // i valori che l'utente stava digitando negli input delle bottiglie.
+    const cards = root.querySelectorAll('.liquids-card');
+    const haveAll = !_liquidsCardsStale && cards.length === ids.length &&
+        ids.every(id => root.querySelector(`.liquids-card[data-bid="${id}"]`));
+    if (haveAll) {
+        ids.forEach(id => _updateBottleCard(
+            root.querySelector(`.liquids-card[data-bid="${id}"]`), bottles[id]));
+        return;
+    }
+    _liquidsCardsStale = false;
     root.innerHTML = ids.map(id => buildBottleCardHTML(id, bottles[id])).join('');
 }
 
 function buildBottleCardHTML(id, b) {
-    const lvl = b.level_pct != null ? b.level_pct : 0;
-    const lvlClass = lvl < 15 ? 'liquids-bar-critical'
-                   : lvl < 35 ? 'liquids-bar-warn'
-                   : 'liquids-bar-ok';
-    const conc = b.concentration_g_l_estimated != null
-        ? `${b.concentration_g_l_estimated} g/L`
-        : '—';
-    const concBadge = b.concentration_source === 'theoretical' ? 'badge-theo'
-                    : b.concentration_source === 'measured'    ? 'badge-meas'
-                    : 'badge-emp';
-    const concLabel = b.concentration_source === 'theoretical' ? 'teorico'
-                    : b.concentration_source === 'measured'    ? 'misurato'
-                    : 'empirico';
-    const pumpBadge = b.pump_flow_source === 'calibrated' ? 'badge-meas' : 'badge-theo';
-    const pumpLabel = b.pump_flow_source === 'calibrated' ? 'calibrato' : 'default';
-    const autonomy = b.autonomy
-        ? `${b.autonomy.days_remaining} gg (consumo ~${b.autonomy.avg_ml_per_day} ml/d)`
-        : '—';
-    const lastRefill = b.last_refill_ts
-        ? fmtTs(b.last_refill_ts)
-        : 'mai registrato';
+    const dyn = _bottleCardDynamics(b);
 
     return `
         <div class="liquids-card" data-bid="${id}">
@@ -1612,30 +1751,30 @@ function buildBottleCardHTML(id, b) {
 
             <div class="liquids-level-wrap">
                 <div class="liquids-level-bar">
-                    <div class="liquids-level-fill ${lvlClass}" style="width:${lvl}%"></div>
+                    <div class="liquids-level-fill ${dyn.lvlClass}" style="width:${dyn.lvlPct}%"></div>
                 </div>
                 <div class="liquids-level-text">
-                    <span class="liquids-level-pct">${lvl.toFixed(1)}%</span>
-                    <span class="liquids-level-ml">${(b.current_level_ml ?? 0).toFixed(0)} / ${(b.bottle_volume_ml ?? 0).toFixed(0)} ml</span>
+                    <span class="liquids-level-pct" data-lv="pct">${dyn.pct}</span>
+                    <span class="liquids-level-ml" data-lv="ml">${dyn.ml}</span>
                 </div>
             </div>
 
             <div class="liquids-info-grid">
                 <div class="liquids-info-row">
                     <span class="liquids-info-k">Concentrazione</span>
-                    <span class="liquids-info-v">${conc} <span class="badge ${concBadge}">${concLabel}</span></span>
+                    <span class="liquids-info-v" data-lv="conc">${dyn.conc}</span>
                 </div>
                 <div class="liquids-info-row">
                     <span class="liquids-info-k">Portata pompa</span>
-                    <span class="liquids-info-v">${(b.pump_flow_ml_min ?? 0).toFixed(2)} ml/min <span class="badge ${pumpBadge}">${pumpLabel}</span></span>
+                    <span class="liquids-info-v" data-lv="flow">${dyn.flow}</span>
                 </div>
                 <div class="liquids-info-row">
                     <span class="liquids-info-k">Ultimo rabbocco</span>
-                    <span class="liquids-info-v">${lastRefill}</span>
+                    <span class="liquids-info-v" data-lv="lastRefill">${dyn.lastRefill}</span>
                 </div>
                 <div class="liquids-info-row">
                     <span class="liquids-info-k">Autonomia stimata</span>
-                    <span class="liquids-info-v">${autonomy}</span>
+                    <span class="liquids-info-v" data-lv="autonomy">${dyn.autonomy}</span>
                 </div>
             </div>
 
@@ -1717,6 +1856,7 @@ async function saveBottleConfig(bottleId) {
         });
         const data = await resp.json();
         if (data.status === 'ok') {
+            _liquidsCardsStale = true;   // rebuild: input confermati dal server
             await loadLiquids();
         } else {
             showToast('Save error: ' + (data.message || 'unknown'), true);
@@ -1748,8 +1888,9 @@ async function recordBottleRefill(bottleId) {
         });
         const data = await resp.json();
         if (data.status === 'ok') {
-            await loadLiquids();
-            // Aggiorna anche la tabella legacy refills
+            // loadDosaggiTab include già loadLiquids: la chiamata separata
+            // precedente duplicava il fetch di /api/liquids.
+            _liquidsCardsStale = true;   // rebuild: livello pieno confermato dal server
             loadDosaggiTab();
         } else {
             showToast('Error: ' + (data.message || 'unknown'), true);
@@ -1816,6 +1957,7 @@ async function submitPumpCalib(pumpName, bottleId) {
         if (data.status === 'ok') {
             calibEl.style.display = 'none';
             input.value = '';
+            _liquidsCardsStale = true;   // rebuild: portata calibrata dal server
             await loadLiquids();
         } else {
             showToast('Error: ' + (data.message || 'unknown'), true);
@@ -1855,6 +1997,40 @@ async function loadPidStatus() {
     }
 }
 
+/* Valori dinamici delle card PID, condivisi tra build iniziale e update
+   in-place (così formattazione e logica restano in un punto solo). */
+function _pidCardDynamics(kind, loop, setpoints) {
+    const params = loop.params     || {};
+    const rawP   = loop.raw_params || {};
+    const st     = loop.state      || {};
+    const isPh   = kind === 'ph';
+    const sp     = setpoints[kind];
+    const unit   = isPh ? '' : ' mS/cm';
+    const badges =
+        (st.in_lockout ? '<span class="badge badge-err">LOCKOUT</span>'
+                       : '<span class="badge badge-meas">OK</span>')
+      + (st.noisy_count > 0 ? ` <span class="badge badge-warn">σ rumoroso (${st.noisy_count})</span>` : '')
+      + (st.ineffective_count > 0 ? ` <span class="badge badge-warn">${st.ineffective_count} cicli inefficaci</span>` : '');
+    return {
+        badges,
+        setpoint: sp != null ? sp.toFixed(2) + unit : '–',
+        err:      (st.last_error != null) ? st.last_error.toFixed(3) : '–',
+        u:        (st.last_u_ml != null) ? st.last_u_ml.toFixed(2) + ' ml' : '–',
+        integral: (st.integral != null) ? st.integral.toFixed(3) : '–',
+        hourly:   (st.hourly_dispensed_ml != null)
+                  ? st.hourly_dispensed_ml.toFixed(2) + ' / ' +
+                    (params.dose_max_per_hour_ml || 0).toFixed(1) + ' ml'
+                  : '–',
+        sigma:    st.last_sigma != null ? st.last_sigma.toFixed(3) : '–',
+        paramsMode: `Parametri (effettivi: ${rawP.kp != params.kp ? 'ultra-conservativi' : 'nominali'})`,
+        effective:  `Effettivi: kp=${params.kp ?? '–'}, ki=${params.ki ?? '–'}, dose_max=${params.dose_max_per_cycle_ml ?? '–'} ml`,
+    };
+}
+
+// true → al prossimo renderPidCards ricostruisce le card da zero (usato dopo
+// un salvataggio config, quando gli input vanno ri-sincronizzati dal server)
+let _pidCardsStale = false;
+
 function renderPidCards() {
     const root = document.getElementById('pid-cards');
     if (!root || !_pidStatus) return;
@@ -1875,53 +2051,50 @@ function renderPidCards() {
     const cbUltra = document.getElementById('pid-ultra-cb');
     if (cbUltra) cbUltra.checked = !!_pidStatus.ultra_conservative;
 
-    // Card pH + EC affiancate
+    // Update in-place quando le card esistono già: il rebuild integrale ad
+    // ogni push socket pid_status richiudeva i <details> aperti e cancellava
+    // i parametri che l'utente stava digitando negli input.
+    const haveCards = root.querySelector('.pid-card[data-loop="ph"]')
+                   && root.querySelector('.pid-card[data-loop="ec"]');
+    if (haveCards && !_pidCardsStale) {
+        ['ph', 'ec'].forEach(k => {
+            const card = root.querySelector(`.pid-card[data-loop="${k}"]`);
+            const dyn  = _pidCardDynamics(k, _pidStatus[k] || {}, _pidStatus.setpoints || {});
+            card.querySelectorAll('[data-pv]').forEach(elx => {
+                const key = elx.dataset.pv;
+                if (key === 'badges') elx.innerHTML = dyn.badges;
+                else if (dyn[key] !== undefined) elx.textContent = dyn[key];
+            });
+        });
+        return;
+    }
+    _pidCardsStale = false;
+
+    // Card pH + EC affiancate (build iniziale o forzata post-salvataggio)
     root.innerHTML = ['ph', 'ec'].map(k => buildPidCardHTML(k, _pidStatus[k] || {},
                                                             _pidStatus.setpoints || {})).join('');
 }
 
 function buildPidCardHTML(kind, loop, setpoints) {
-    const params  = loop.params      || {};
-    const rawP    = loop.raw_params  || {};
-    const st      = loop.state       || {};
-    const isPh    = kind === 'ph';
-    const sp      = setpoints[kind];
-    const unit    = isPh ? '' : ' mS/cm';
-    const inLock  = !!st.in_lockout;
-    const lockBadge = inLock
-        ? '<span class="badge badge-err">LOCKOUT</span>'
-        : '<span class="badge badge-meas">OK</span>';
-    const noisyBadge = (st.noisy_count > 0)
-        ? `<span class="badge badge-warn">σ rumoroso (${st.noisy_count})</span>`
-        : '';
-    const ineffBadge = (st.ineffective_count > 0)
-        ? `<span class="badge badge-warn">${st.ineffective_count} cicli inefficaci</span>`
-        : '';
-    const errVal  = (st.last_error != null) ? st.last_error.toFixed(3) : '–';
-    const uVal    = (st.last_u_ml != null) ? st.last_u_ml.toFixed(2) + ' ml' : '–';
-    const intVal  = (st.integral != null)   ? st.integral.toFixed(3) : '–';
-    const hourVal = (st.hourly_dispensed_ml != null)
-                    ? st.hourly_dispensed_ml.toFixed(2) + ' / ' +
-                      (params.dose_max_per_hour_ml || 0).toFixed(1) + ' ml'
-                    : '–';
+    const rawP = loop.raw_params || {};
+    const isPh = kind === 'ph';
+    const dyn  = _pidCardDynamics(kind, loop, setpoints);
     return `
     <div class="pid-card" data-loop="${kind}">
         <div class="pid-card-header">
             <span class="pid-card-title">${isPh ? 'pH' : 'EC'} loop</span>
-            ${lockBadge}
-            ${noisyBadge}
-            ${ineffBadge}
+            <span data-pv="badges">${dyn.badges}</span>
         </div>
         <div class="pid-card-grid">
-            <div class="pid-info-row"><span>Setpoint</span><b>${sp != null ? sp.toFixed(2) + unit : '–'}</b></div>
-            <div class="pid-info-row"><span>Ultimo errore</span><b>${errVal}</b></div>
-            <div class="pid-info-row"><span>Output (u)</span><b>${uVal}</b></div>
-            <div class="pid-info-row"><span>Integratore</span><b>${intVal}</b></div>
-            <div class="pid-info-row"><span>Dispensato 1h</span><b>${hourVal}</b></div>
-            <div class="pid-info-row"><span>σ ultima lettura</span><b>${st.last_sigma != null ? st.last_sigma.toFixed(3) : '–'}</b></div>
+            <div class="pid-info-row"><span>Setpoint</span><b data-pv="setpoint">${dyn.setpoint}</b></div>
+            <div class="pid-info-row"><span>Ultimo errore</span><b data-pv="err">${dyn.err}</b></div>
+            <div class="pid-info-row"><span>Output (u)</span><b data-pv="u">${dyn.u}</b></div>
+            <div class="pid-info-row"><span>Integratore</span><b data-pv="integral">${dyn.integral}</b></div>
+            <div class="pid-info-row"><span>Dispensato 1h</span><b data-pv="hourly">${dyn.hourly}</b></div>
+            <div class="pid-info-row"><span>σ ultima lettura</span><b data-pv="sigma">${dyn.sigma}</b></div>
         </div>
         <details class="pid-params">
-            <summary>Parametri (effettivi: ${rawP.kp != params.kp ? 'ultra-conservativi' : 'nominali'})</summary>
+            <summary data-pv="paramsMode">${dyn.paramsMode}</summary>
             <div class="pid-params-grid">
                 <label>Kp <input type="number" step="0.01" min="0" data-pid="${kind}" data-fld="kp" value="${rawP.kp ?? ''}"></label>
                 <label>Ki <input type="number" step="0.001" min="0" data-pid="${kind}" data-fld="ki" value="${rawP.ki ?? ''}"></label>
@@ -1935,7 +2108,7 @@ function buildPidCardHTML(kind, loop, setpoints) {
             <button class="btn btn-save liquids-btn-sm" onclick="savePidParams('${kind}')">Save ${kind.toUpperCase()}</button>
         </details>
         <div class="pid-effective">
-            <small>Effettivi: kp=${params.kp ?? '–'}, ki=${params.ki ?? '–'}, dose_max=${params.dose_max_per_cycle_ml ?? '–'} ml</small>
+            <small data-pv="effective">${dyn.effective}</small>
         </div>
     </div>`;
 }
@@ -1981,6 +2154,7 @@ async function resetPidLockouts() {
         const resp = await fetch(`http://${window.location.host}/api/pid/reset`);
         const data = await resp.json();
         if (data.status === 'ok') {
+            _pidCardsStale = true;   // ri-sincronizza anche gli input dal server
             await loadPidStatus();
         }
     } catch (e) {
@@ -2014,7 +2188,8 @@ async function postPidConfig(body) {
         );
         const data = await resp.json();
         if (data.status === 'ok') {
-            _pidStatus = null;  // forza reload completo
+            _pidStatus = null;       // forza reload completo
+            _pidCardsStale = true;   // rebuild card: input ri-sincronizzati dal server
             await loadPidStatus();
         } else {
             showToast('Error: ' + (data.message || 'unknown'), true);
@@ -2028,7 +2203,7 @@ function showPidAlert(msg) {
     const root = document.getElementById('consumption-alerts');
     if (!root) return;
     const div = document.createElement('div');
-    const sev = (msg.type === 'ineffective_lockout' || msg.type === 'bottle_low')
+    const sev = (msg.type === 'ineffective_lockout' || msg.type === 'bottle_low' || msg.type === 'bottle_empty')
                 ? 'consumption-alert-err' : 'consumption-alert-warn';
     div.className = 'consumption-alert ' + sev;
     div.textContent = `[${(msg.kind || '').toUpperCase()}] ${msg.message || msg.type || 'alert PID'}`;
@@ -2336,20 +2511,33 @@ async function manualDose(pump) {
 }
 
 let _tablesRefreshTimer = null;
+let _dosaggiRefreshDebounce = null;
+
+/* Raggruppa refresh ravvicinati in un'unica ricarica del tab: un ciclo di
+   dosaggio può emettere più liquids_update a breve distanza, e ogni
+   loadDosaggiTab costa diverse query al DB sulla board. */
+function scheduleDosaggiRefresh() {
+    clearTimeout(_dosaggiRefreshDebounce);
+    _dosaggiRefreshDebounce = setTimeout(loadDosaggiTab, 1500);
+}
 
 /* Start/stop dose sensor refresh when dosaggi tab is shown */
 function startDoseRefresh() {
     refreshDoseSensors();
     if (_doseRefreshTimer) clearInterval(_doseRefreshTimer);
     _doseRefreshTimer = setInterval(refreshDoseSensors, 5000);
-    // Reload tables every 60s while on dosaggi tab
+    // Safety net a 5 min: il refresh "vero" di tabelle/grafici è event-driven
+    // (liquids_update via socket → scheduleDosaggiRefresh). Prima girava ogni
+    // 60s e scatenava l'intero fan-out di query anche senza alcun dosaggio.
     if (_tablesRefreshTimer) clearInterval(_tablesRefreshTimer);
-    _tablesRefreshTimer = setInterval(loadDosaggiTab, 60000);
+    _tablesRefreshTimer = setInterval(loadDosaggiTab, 300000);
 }
 
 function stopDoseRefresh() {
     if (_doseRefreshTimer)   { clearInterval(_doseRefreshTimer);   _doseRefreshTimer   = null; }
     if (_tablesRefreshTimer) { clearInterval(_tablesRefreshTimer); _tablesRefreshTimer = null; }
+    clearTimeout(_dosaggiRefreshDebounce);
+    _dosaggiRefreshDebounce = null;
 }
 
 /* ================================================================
