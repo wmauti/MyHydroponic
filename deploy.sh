@@ -17,6 +17,10 @@ SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
 git diff --quiet && git diff --cached --quiet \
     || { echo "ERRORE: working tree sporco — committa prima di deployare"; exit 1; }
 
+echo "→ verifica connessione board"
+$SSH "$BOARD" "true" \
+    || { echo "ERRORE: board non raggiungibile via SSH (Tailscale attivo?)"; exit 1; }
+
 echo "→ stop app"
 $SSH "$BOARD" "arduino-app-cli app stop $APP" || true
 
