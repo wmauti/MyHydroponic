@@ -42,7 +42,7 @@ SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
 
 **Time-series store has two timestamp formats.** `db.read_samples()` returns int-ms timestamps in SIM but ISO-8601 strings on the real InfluxDB-backed store. Normalize before arithmetic (Python: `_sample_ts_ms()`; JS: `Date.getTime()`). Subtracting raw values silently yields `NaN`.
 
-**Event-logs vs. DB.** `/api/fsm` and `/api/refills` are served from in-memory JSON event-logs (`fsm_log.py`, `refill_log.py`, persisted to `config/*.json`), not from DB scans — the old per-request `aggregateWindow` over days of 1s/1m buckets was the app's most expensive recurring query. The DB stays the source of truth for CSV export. On first request after introduction, a one-time `_ensure_*_backfill()` imports history from the DB, then the endpoint never touches the DB again. The two log modules are near-identical by design.
+**Event-logs vs. DB.** `/api/fsm`, `/api/refills` and `/api/dosaggio` are served from in-memory JSON event-logs (`fsm_log.py`, `refill_log.py`, `dose_log.py`, persisted to `config/*.json`), not from DB scans — the old per-request `aggregateWindow` over days of 1s/1m buckets was the app's most expensive recurring query, and for the dosaggi the bucket pairing also produced phantom cycles (blocked attempts paired with next-day afters). The DB stays the source of truth for CSV export. On first request after introduction, a one-time `_ensure_*_backfill()` imports history from the DB, then the endpoint never touches the DB again. The three log modules are near-identical by design.
 
 **Analytics cache.** Derived endpoints (`/api/dosaggio`, `/api/refills`, `/api/liquids_consumption`) go through `_analytics_cached()` (60s TTL), invalidated on every FSM transition and every manual dose/refill. Underlying data only changes on those events.
 
@@ -106,6 +106,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── predictive_model.py   — predictive dosing model
 │   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json)
 │   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
+│   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json)
 │   ├── litime_battery.py     — LiTime battery state: snapshot() reads config/battery_state.json (+ frame parser, SIM writer) → /api/system_status battery card
 │   ├── litime_host_read.py   — one-shot BLE reader run ON THE HOST via cron (container has no D-Bus); writes config/battery_state.json
 │   ├── DFRobot_PH.py         — vendored pH sensor driver
@@ -149,6 +150,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── pid_queue.json        — queued PID dose operations
 │   ├── fsm_history.json      — persisted FSM event log
 │   ├── refill_history.json   — persisted refill event log
+│   ├── dose_history.json     — persisted dosing-cycle event log
 │   ├── battery_state.json    — latest LiTime reading (written by host cron / SIM, read by litime_battery.snapshot())
 │   └── phdata.txt            — pH 2-point calibration data
 │

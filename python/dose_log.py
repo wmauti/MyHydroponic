@@ -1,0 +1,125 @@
+"""
+dose_log.py — Event-log persistente dei cicli di dosaggio completati.
+
+Stesso pattern di fsm_log/refill_log (terzo della famiglia, near-identical
+by design): /api/dosaggio ricostruiva i cicli accoppiando i bucket
+dosing_ph_before/after letti dal DB ad ogni richiesta, con due difetti
+osservati in campo:
+  - il limit sulla query troncava i giorni più RECENTI nelle finestre lunghe;
+  - i tentativi bloccati (bottiglia vuota) scrivono before + after=NaN, e il
+    pairing scartando i NaN accoppiava quel before col primo after valido —
+    anche di un giorno dopo (cicli fantasma "pH 7.1→6.0" mai avvenuti).
+Qui il ciclo viene registrato quando si chiude davvero (fine MIXING, dose
+reale), con i valori già noti alla FSM. Il DB resta la fonte per l'export CSV.
+
+Formato file (config/dose_history.json):
+  {"backfilled": bool,
+   "events": [[ts_ms, {"ph_before": .., "ph_after": .., "ec_before": ..,
+                       "ec_after": .., "source": "auto"|"manual"}], ...]}
+"""
+import json
+import os
+import threading
+
+RETENTION_DAYS = 400
+_RETENTION_MS = RETENTION_DAYS * 86_400_000
+
+_lock = threading.Lock()
+_path = None
+_events = []        # [[ts_ms, payload_dict], ...] ordinati per ts crescente
+_backfilled = False
+
+
+def init(path):
+    """Carica il log da disco. File assente o corrotto → log vuoto."""
+    global _path, _events, _backfilled
+    _path = path
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        evs = data.get("events", [])
+        if isinstance(evs, list):
+            _events = [[int(e[0]), dict(e[1])] for e in evs
+                       if isinstance(e, (list, tuple)) and len(e) == 2
+                       and isinstance(e[1], dict)]
+            _events.sort(key=lambda e: e[0])
+        _backfilled = bool(data.get("backfilled"))
+        print(f"[DOSE][LOG] caricati {len(_events)} cicli da {os.path.basename(path)}")
+    except FileNotFoundError:
+        pass
+    except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
+        print(f"[DOSE][LOG] load fail ({e}): riparto con log vuoto")
+        _events = []
+        _backfilled = False
+
+
+def _save_unlocked():
+    # Scrittura atomica (.tmp + os.replace), come fsm_log/refill_log.
+    try:
+        tmp = _path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"backfilled": _backfilled, "events": _events}, f)
+        os.replace(tmp, _path)
+    except (OSError, TypeError) as e:
+        print(f"[DOSE][LOG] save fail: {e}")
+
+
+def record(ts_ms, ph_before, ph_after, ec_before, ec_after, source):
+    """Registra un ciclo di dosaggio COMPLETATO (dose reale + mixing finito).
+    I tentativi bloccati non arrivano qui: niente cicli fantasma."""
+    with _lock:
+        if _path is None:
+            return
+        payload = {
+            "ph_before": round(float(ph_before), 2),
+            "ph_after":  round(float(ph_after), 2),
+            "ec_before": round(float(ec_before), 3) if ec_before is not None else None,
+            "ec_after":  round(float(ec_after), 3)  if ec_after  is not None else None,
+            "source":    str(source),
+        }
+        _events.append([int(ts_ms), payload])
+        cutoff = int(ts_ms) - _RETENTION_MS
+        while _events and _events[0][0] < cutoff:
+            _events.pop(0)
+        _save_unlocked()
+
+
+def is_backfilled():
+    with _lock:
+        return _backfilled
+
+
+def merge_backfill(old_events):
+    """Importa una tantum i cicli storici dal DB (solo quelli precedenti al
+    primo evento già registrato nel log). old_events: [(ts_ms, payload), ...]"""
+    global _backfilled
+    with _lock:
+        first_ts = _events[0][0] if _events else None
+        merged = [[int(t), dict(p)] for t, p in old_events
+                  if first_ts is None or int(t) < first_ts]
+        if merged:
+            merged.sort(key=lambda e: e[0])
+            _events[:0] = merged
+        _backfilled = True
+        _save_unlocked()
+
+
+def history(days, now_ms):
+    """Cicli degli ultimi `days` giorni, più recenti per primi
+    (stesso contratto del vecchio /api/dosaggio, ts in epoch-ms)."""
+    start_ms = now_ms - days * 86_400_000
+    out = []
+    with _lock:
+        for ts, p in reversed(_events):
+            if ts < start_ms:
+                break
+            row = {"ts": ts}
+            row.update(p)
+            row["delta_ph"] = (round(p["ph_after"] - p["ph_before"], 3)
+                               if p.get("ph_after") is not None and p.get("ph_before") is not None
+                               else None)
+            row["delta_ec"] = (round(p["ec_after"] - p["ec_before"], 3)
+                               if p.get("ec_after") is not None and p.get("ec_before") is not None
+                               else None)
+            out.append(row)
+    return out

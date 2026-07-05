@@ -32,6 +32,7 @@ import pid_controller          # Fase 2 — PID pH/EC (dry-run di default)
 import predictive_model        # Fase 2 — forecast consumi + anomalie
 import fsm_log                 # Event-log transizioni FSM (serve /api/fsm senza query DB)
 import refill_log              # Event-log ricariche liquidi (serve /api/refills senza query DB)
+import dose_log                # Event-log cicli dosaggio (serve /api/dosaggio senza query DB)
 import litime_battery          # Lettura batteria LiTime via BLE (lato MPU, thread daemon)
 
 # Tutte le configurazioni vivono in <repo>/config, ancorata alla posizione di
@@ -55,6 +56,7 @@ PID_CONFIG_PATH     = os.path.join(_CONFIG_DIR, "pid_config.json")
 PID_QUEUE_PATH      = os.path.join(_CONFIG_DIR, "pid_queue.json")  # BUG FIX #6: persistenza coda PID tra restart
 FSM_LOG_PATH        = os.path.join(_CONFIG_DIR, "fsm_history.json")  # event-log transizioni FSM
 REFILL_LOG_PATH     = os.path.join(_CONFIG_DIR, "refill_history.json")  # event-log ricariche liquidi
+DOSE_LOG_PATH       = os.path.join(_CONFIG_DIR, "dose_history.json")  # event-log cicli dosaggio
 
 # Config esterna (thresholds, timings, schedule, timezone) — deep-merge con default
 CFG = config_manager.load_config(CONFIG_PATH)
@@ -114,6 +116,7 @@ liquids_manager.init(LIQUIDS_CONFIG_PATH, db=db)
 # Event-log ricariche: alimentato dagli endpoint refill (legacy e v2),
 # servito da /api/refills senza più scandire bucket InfluxDB da 1 minuto.
 refill_log.init(REFILL_LOG_PATH)
+dose_log.init(DOSE_LOG_PATH)
 
 # Fase 2: predictive model + PID controller (PID di default in dry-run)
 # I setpoint vengono passati come media min/max delle soglie correnti.
@@ -612,6 +615,8 @@ def on_manual_dose(pump: str, duration: str = ""):
                 db.write_sample("dosing_ph_after", float(after["ph"]), ts_end)
                 db.write_sample("dosing_ec_after", float(after["ec"]), ts_end)
                 print(f"[MANUAL] ciclo: pH {ph_before:.2f}→{after['ph']:.2f}, EC {ec_before:.3f}→{after['ec']:.3f}")
+                dose_log.record(ts_end, ph_before, after["ph"],
+                                ec_before, after["ec"], source="manual")
             except Exception as e:
                 print(f"[DB] manual dose after write fail: {e}")
         else:
@@ -711,13 +716,47 @@ def _analytics_invalidate():
     with _analytics_cache_lock:
         _analytics_cache.clear()
 
-# API storico cicli dosaggio (legge da InfluxDB, pairing server-side)
+# API storico cicli dosaggio: servito dall'event-log in memoria (dose_log,
+# stesso pattern di /api/fsm e /api/refills). Il vecchio pairing per-request
+# dei bucket DB aveva due difetti visti in campo: il limit troncava i giorni
+# più RECENTI sulle finestre lunghe, e i tentativi bloccati (after=NaN,
+# scartato) venivano accoppiati con l'after del primo ciclo reale successivo
+# anche a giorni di distanza (cicli fantasma). _build_dosaggio resta solo per
+# il backfill una tantum.
 def on_dosaggio(days: str = "7"):
     try:
         d = max(1, min(int(days), 365))
     except (TypeError, ValueError) as e:
         return {"error": str(e)}
-    return _analytics_cached(("dosaggio", d), lambda: _build_dosaggio(d))
+    _ensure_dose_backfill()
+    now_ms = int(datetime.datetime.now(tz).timestamp() * 1000)
+    return dose_log.history(days=d, now_ms=now_ms)
+
+_dose_backfill_lock = threading.Lock()
+
+def _ensure_dose_backfill():
+    """Import una tantum dei cicli storici dal DB nell'event-log (30 giorni,
+    come il backfill dei refill). Da lì in poi /api/dosaggio non tocca il DB."""
+    if dose_log.is_backfilled():
+        return
+    if not _dose_backfill_lock.acquire(blocking=False):
+        return  # backfill già in corso su un altro thread
+    try:
+        if dose_log.is_backfilled():
+            return
+        cycles = _build_dosaggio(30)
+        if isinstance(cycles, dict):
+            # Errore DB: non marcare backfilled, riproverà alla prossima richiesta
+            print(f"[DOSE][LOG] backfill fallito (riproverò): {cycles.get('error')}")
+            return
+        events = [(c["ts"], {"ph_before": c["ph_before"], "ph_after": c["ph_after"],
+                             "ec_before": c["ec_before"], "ec_after": c["ec_after"],
+                             "source": c["source"]})
+                  for c in cycles if c.get("ts") is not None]
+        dose_log.merge_backfill(events)
+        print(f"[DOSE][LOG] backfill dal DB completato: {len(events)} cicli storici")
+    finally:
+        _dose_backfill_lock.release()
 
 def _build_dosaggio(d):
     try:
@@ -762,6 +801,15 @@ def _build_dosaggio(d):
             if a_idx >= n_after:
                 break
             after_ts = ph_a_ts[a_idx]
+            # In un ciclo reale l'after arriva ~DOSING+MIXING dopo il before
+            # (minuti). Un gap maggiore = tentativo bloccato (il suo after NaN è
+            # stato scartato): si salta il before SENZA consumare l'after, che
+            # appartiene a un ciclo successivo. Senza questo tetto i tentativi a
+            # bottiglia vuota generavano cicli fantasma con after di giorni dopo.
+            b_ms = _sample_ts_ms(before_ts)
+            a_ms = _sample_ts_ms(after_ts)
+            if b_ms is None or a_ms is None or (a_ms - b_ms) > 30 * 60_000:
+                continue
             a_idx += 1
             ph_after_v = ph_a_map[after_ts]
 
@@ -776,7 +824,7 @@ def _build_dosaggio(d):
             source  = "manual" if src_val == 1 else "auto"
 
             cycles.append({
-                "ts":        before_ts,
+                "ts":        b_ms,   # epoch-ms (stesso formato di dose_log)
                 "ph_before": round(ph_before_v, 2),
                 "ph_after":  round(ph_after_v, 2),
                 "delta_ph":  round(ph_after_v - ph_before_v, 3),
@@ -2356,6 +2404,8 @@ def main_loop():
                                 db.write_sample("dosing_ph_after", float(ph_value), ts)
                                 db.write_sample("dosing_ec_after", float(ec_ms), ts)
                                 print(f"[DOSING] ciclo: pH {_dose_ph_before:.2f}→{ph_value:.2f}, EC {_dose_ec_before:.3f}→{ec_ms:.3f}")
+                                dose_log.record(ts, _dose_ph_before, ph_value,
+                                                _dose_ec_before, ec_ms, source="auto")
                             except Exception as e:
                                 print(f"[DB] dosing_after write fail: {e}")
                             # Fase 2: PID effectiveness supervisor (sezione G #11/#12)

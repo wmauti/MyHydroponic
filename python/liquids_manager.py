@@ -385,15 +385,23 @@ def register_dose(pump_name, duration_sec, source="auto"):
         b = _state["bottles"][bid]
         flow_ml_min = float(b.get("pump_flow_ml_min", 30.0))
         ml_dispensed = flow_ml_min * float(duration_sec) / 60.0
+        # ml effettivi = decremento reale del livello. Con bottiglia quasi/del
+        # tutto vuota la pompa gira a secco: i ml teorici (portata × durata)
+        # NON escono dalla bottiglia, e loggarli gonfiava consumi e stime di
+        # autonomia (media 7gg falsata dai giorni a livello 0). Per 'test' il
+        # liquido esce davvero (in cilindro): si logga il teorico come prima.
+        ml_effective = ml_dispensed
         if source != "test":
-            new_level = max(0.0, float(b.get("current_level_ml", 0)) - ml_dispensed)
+            level_before = float(b.get("current_level_ml", 0))
+            new_level = max(0.0, level_before - ml_dispensed)
             b["current_level_ml"] = new_level
             _save_unlocked()
+            ml_effective = level_before - new_level
         ts_ms = int(datetime.datetime.now().timestamp() * 1000)
         # Log consumo cumulativo per bottiglia (anche se test, per audit)
         if _db is not None:
             try:
-                _db.write_sample(f"dispense_ml_{bid}", float(ml_dispensed), ts_ms)
+                _db.write_sample(f"dispense_ml_{bid}", float(ml_effective), ts_ms)
                 _db.write_sample(f"bottle_level_{bid}",
                                  float(b["current_level_ml"]), ts_ms)
             except Exception as e:  # noqa: BLE001
