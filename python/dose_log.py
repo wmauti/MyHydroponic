@@ -21,7 +21,10 @@ import json
 import os
 import threading
 
-RETENTION_DAYS = 400
+# 60 giorni, non 400 come refill_log: i dosaggi possono essere decine al
+# giorno e ogni record() riscrive l'intero JSON su eMMC — la UI guarda
+# 7-30 giorni e il DB resta la fonte completa per l'export CSV.
+RETENTION_DAYS = 60
 _RETENTION_MS = RETENTION_DAYS * 86_400_000
 
 _lock = threading.Lock()

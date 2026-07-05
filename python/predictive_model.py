@@ -364,6 +364,15 @@ def _pair_before_after(measure_before: str, measure_after: str,
         if a_idx >= n_after:
             break
         nxt = after_ts[a_idx]
+        # Stesso tetto di _build_dosaggio: in un ciclo reale l'after arriva
+        # ~DOSING+MIXING dopo il before (minuti). Un gap maggiore = tentativo
+        # bloccato (after NaN scartato): salta il before SENZA consumare
+        # l'after, che appartiene a un ciclo successivo. Senza tetto, i
+        # tentativi a bottiglia vuota inquinavano k_per_ml con cicli fantasma.
+        b_ms = _ts_to_ms(bts)
+        a_ms = _ts_to_ms(nxt)
+        if b_ms is None or a_ms is None or (a_ms - b_ms) > 30 * 60_000:
+            continue
         a_idx += 1
         pairs.append((bts, float(bval), float(after_map[nxt])))
     return pairs

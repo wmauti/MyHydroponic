@@ -514,7 +514,13 @@ def estimate_autonomy_days(bottle_id, days_window=7):
     daily = [s[2] for s in samples if s[2] is not None and s[2] > 0]
     if not daily:
         return None
-    avg_per_day = sum(daily) / len(daily)
+    # Media sull'INTERA finestra, non solo sui giorni con dosaggi: i giorni
+    # tranquilli sono consumo reale ~zero e prima venivano esclusi dalla media,
+    # così una settimana stabile con un solo giorno di correzioni risultava
+    # come consumo alto costante → autonomia pessimista e falsi "rabbocco a
+    # breve". ponytail: nella prima settimana di vita del sistema la stima è
+    # leggermente ottimista (finestra non ancora coperta tutta dai dati).
+    avg_per_day = sum(daily) / float(days_window)
     if avg_per_day <= 0:
         return None
     days = level / avg_per_day
