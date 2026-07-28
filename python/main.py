@@ -1853,6 +1853,9 @@ def start_dosing(ph_value, ec_ms) -> bool:
     """
     global _dose_label
     if ec_ms < EC_MIN:
+        if pid_controller.is_in_lockout("ec"):
+            print("[DOSING] EC in lockout (cicli inefficaci) — nessun dosaggio")
+            return False
         if _bottle_block_dose("nutrients", "EC"):
             return False
         print("[DOSING] EC bassa → nutrients_on")
@@ -1866,6 +1869,9 @@ def start_dosing(ph_value, ec_ms) -> bool:
               f"nessuna azione automatica possibile, diluire con irrigazione")
         return False
     elif ph_value > PH_MAX:
+        if pid_controller.is_in_lockout("ph"):
+            print("[DOSING] pH in lockout (cicli inefficaci) — nessun dosaggio")
+            return False
         if _bottle_block_dose("ph_down", "pH"):
             return False
         print("[DOSING] pH alto → pH_down_on")
@@ -2237,9 +2243,17 @@ def main_loop():
                         lcd_show_status(5)
 
                     # b) Dosaggio EC/pH con cooldown (EC prima, pH dopo)
-                    #    MA se dopo N dosaggi è ora di irrigare, salta e irriga comunque
+                    #    Il cap sui tentativi vale SEMPRE, non solo quando è ora di
+                    #    irrigare. La condizione precedente ("and not (_irrigation_due
+                    #    and attempts >= MAX)") di notte era inerte: fuori dalle
+                    #    WATERING_HOURS _irrigation_due è False, quindi il cap non
+                    #    scattava mai e la FSM dosava a ogni cooldown senza limite.
+                    #    Il 28/07/2026 questo ha prodotto 19 dosi di acido in 4h20
+                    #    senza risposta del pH, poi tutte insieme: 6.45 → 3.65.
+                    #    Bloccare qui NON ferma l'irrigazione: la catena elif prosegue
+                    #    al ramo (c), che irriga e azzera il contatore.
                     elif not _manual_busy and need_dosing(ph_value, ec_ms) and (now_ts() - last_dosing_ts > DOSING_COOLDOWN_SEC) \
-                            and not (_irrigation_due and _dosing_attempts_since_irrigation >= MAX_DOSING_BEFORE_IRRIGATION):
+                            and _dosing_attempts_since_irrigation < MAX_DOSING_BEFORE_IRRIGATION:
                         print(f"[FSM] IDLE: serve DOSING (tentativo {_dosing_attempts_since_irrigation + 1}/{MAX_DOSING_BEFORE_IRRIGATION})")
                         _dose_ph_before = float(ph_value)
                         _dose_ec_before = float(ec_ms)
@@ -2408,24 +2422,30 @@ def main_loop():
                                                 _dose_ec_before, ec_ms, source="auto")
                             except Exception as e:
                                 print(f"[DB] dosing_after write fail: {e}")
-                            # Fase 2: PID effectiveness supervisor (sezione G #11/#12)
-                            if _dose_pid_kind is not None:
+                            # Fase 2: PID effectiveness supervisor (sezione G #11/#12).
+                            # Gira anche per le dosi a soglia classica (_dose_pid_kind
+                            # None): erano l'unico percorso senza alcun controllo di
+                            # efficacia, ed è quello che ha dosato al buio il 28/07.
+                            _sup_kind = _dose_pid_kind
+                            if _sup_kind is None:
+                                _sup_kind = {"pH": "ph", "EC": "ec"}.get(_dose_label)
+                            if _sup_kind is not None:
                                 try:
-                                    if _dose_pid_kind == "ph":
+                                    if _sup_kind == "ph":
                                         err_before = _dose_ph_before - (PH_MIN + PH_MAX) / 2.0
                                         err_after  = ph_value         - (PH_MIN + PH_MAX) / 2.0
                                     else:
                                         err_before = (EC_MIN + EC_MAX) / 2.0 - _dose_ec_before
                                         err_after  = (EC_MIN + EC_MAX) / 2.0 - ec_ms
                                     supervisor = pid_controller.check_effectiveness(
-                                        _dose_pid_kind, err_before, err_after
+                                        _sup_kind, err_before, err_after
                                     )
                                     if supervisor.get("lockout"):
-                                        print(f"[PID][SUPERVISOR] {_dose_pid_kind}: LOCKOUT "
+                                        print(f"[PID][SUPERVISOR] {_sup_kind}: LOCKOUT "
                                               f"per {supervisor.get('ineffective')} cicli inefficaci")
                                         try:
                                             ui.send_message("pid_alert", {
-                                                "kind": _dose_pid_kind,
+                                                "kind": _sup_kind,
                                                 "type": "ineffective_lockout",
                                                 "message": "PID in lockout: correzioni inefficaci",
                                             })

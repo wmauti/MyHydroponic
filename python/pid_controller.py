@@ -593,6 +593,18 @@ def check_effectiveness(kind: str, error_before: float,
     return out
 
 
+def is_in_lockout(kind: str) -> bool:
+    """True se il loop è in lockout per cicli inefficaci/rumorosi.
+
+    compute() lo verifica già al suo interno, ma il dosaggio a soglia classica
+    non passa da compute(): serve a start_dosing() per rispettare lo stesso
+    lockout invece di continuare a dosare al buio.
+    """
+    loop = _select_loop(kind)
+    return (loop.lockout_until_ts is not None
+            and time.time() < loop.lockout_until_ts)
+
+
 # ============================================================================
 # Snapshot per UI (/api/pid/status)
 # ============================================================================
