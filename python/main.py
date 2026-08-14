@@ -209,6 +209,7 @@ def on_command(cmd: str):
             enter_state(State.REFILLING)
             bridge.call("refill_on")
             set_pump("refill", True)
+            _refill_begin()
             lcd_show_status(5)
     
     return {"status": "ok", "cmd": cmd}
@@ -241,7 +242,10 @@ def on_system_status():
 
     return {
         "state": state.name,
-        "state_detail": _dose_label if state == State.DOSING else None,
+        "state_detail": (_dose_label if state == State.DOSING else
+                         _error_info["short"] if state == State.ERROR else None),
+        # Testo esteso per il tooltip: perché siamo in ERROR e cosa controllare.
+        "state_detail_full": _error_info["full"] if state == State.ERROR else None,
         "state_elapsed_sec": state_elapsed,
         "state_duration_sec": state_duration,
         "state_remaining_sec": state_remaining,
@@ -259,7 +263,9 @@ def on_system_status():
             "mixing_sec":        MIXING_SEC,
             "dosing_sec":        DOSING_SEC,
             "recirculation_sec": RECIRCULATION_SEC,
-            "refill_timeout_sec": REFILL_TIMEOUT_SEC,
+            "refill_timeout_sec": REFILL_TIMEOUT_SEC,   # budget totale valvola aperta
+            "refill_pulse_sec":   REFILL_PULSE_SEC,
+            "refill_settle_sec":  REFILL_SETTLE_SEC,
             "drain_wait_sec":     DRAIN_WAIT_SEC,
         },
         "ec_calibration": {
@@ -1704,7 +1710,26 @@ fsm_log.record(state.name, int(datetime.datetime.now(tz).timestamp() * 1000))
 # parametri temporali (da config)
 _T = CFG["timings"]
 STARTUP_SETTLING_SEC         = _T["startup_settling_sec"]
-REFILL_TIMEOUT_SEC           = _T["refill_timeout_sec"]
+REFILL_TIMEOUT_SEC           = _T["refill_timeout_sec"]   # budget TOTALE valvola aperta
+REFILL_PULSE_SEC             = _T["refill_pulse_sec"]
+REFILL_SETTLE_SEC            = _T["refill_settle_sec"]
+
+# Stato del rabbocco a impulsi. Dopo un'irrigazione una parte dell'acqua resta nei vasi
+# e rientra piano: la valvola aperta a colpo secco per REFILL_TIMEOUT_SEC dichiarava
+# ERROR prima che il livello avesse finito di risalire. Ora si alterna impulso/assestamento
+# e si rilegge il galleggiante tra l'uno e l'altro, con REFILL_TIMEOUT_SEC come tetto
+# cumulativo di acqua immessa (protezione anti-allagamento se il galleggiante è bloccato).
+# dict e non globali sciolte: mutarlo non richiede `global` in ogni funzione che lo tocca.
+_refill = {"open_sec": 0.0, "phase_ts": 0.0, "valve_open": False, "pulses": 0}
+
+def _refill_begin():
+    """Azzera il budget e marca la valvola come appena aperta (primo impulso)."""
+    _refill.update(open_sec=0.0, phase_ts=now_ts(), valve_open=True, pulses=1)
+
+# Motivo dell'ERROR corrente: "short" finisce accanto allo stato nell'header,
+# "full" nel tooltip. Prima l'header diceva solo "ERROR" e per capire il perché
+# bisognava aprire i log via ssh.
+_error_info = {"short": None, "full": None}
 IRRIGATION_SEC               = _T["irrigation_sec"]
 DRAIN_WAIT_SEC               = _T["drain_wait_sec"]
 RECIRCULATION_SEC            = _T["recirculation_sec"]
@@ -1786,6 +1811,9 @@ def enter_state(new_state: State):
     _payload = {"state": state.name, "duration_sec": _state_duration()}
     if state == State.DOSING and _dose_label:
         _payload["detail"] = _dose_label   # pH | EC: l'utente vede cosa sta correggendo
+    elif state == State.ERROR and _error_info["short"]:
+        _payload["detail"] = _error_info["short"]
+        _payload["detail_full"] = _error_info["full"]
     ui.send_message("state_changed", _payload)
     # Event-log per /api/fsm (il DB resta la fonte per l'export CSV)
     fsm_log.record(state.name, ts_ms)
@@ -2239,6 +2267,7 @@ def main_loop():
                         print(f"[FSM] IDLE: livello basso ({_why}) → REFILLING")
                         bridge.call("refill_on")
                         set_pump("refill", True)
+                        _refill_begin()
                         enter_state(State.REFILLING)
                         lcd_show_status(5)
 
@@ -2338,19 +2367,52 @@ def main_loop():
                     # Ferma quando il galleggiante è OK E l'ultrasuoni segna "pieno".
                     # Se l'ultrasuoni non è valido → fallback al solo galleggiante.
                     refill_done = lvl_ok and (ultra_full or not ultra_valid)
+                    _rnow = now_ts()
                     if refill_done:
                         _why = "galleggiante OK" if not ultra_valid else f"ultrasuoni {level_cm:.1f}cm <= {LEVEL_FULL_CM:.0f}cm + galleggiante OK"
                         print(f"[FSM] REFILLING: vasca piena ({_why}) → IDLE")
                         bridge.call("refill_off")
                         set_pump("refill", False)
+                        _refill["valve_open"] = False
                         enter_state(State.IDLE)
                         lcd_show_status(0)
-                    elif elapsed_in_state() > REFILL_TIMEOUT_SEC:
-                        print("[FSM] REFILLING: TIMEOUT → ERROR")
-                        bridge.call("refill_off")
-                        set_pump("refill", False)
-                        enter_state(State.ERROR)
-                        lcd_show_status(6)
+                    elif _refill["valve_open"]:
+                        # Impulso in corso: chiudi allo scadere e passa all'assestamento,
+                        # così il livello si stabilizza prima di rileggere il galleggiante.
+                        if _rnow - _refill["phase_ts"] >= REFILL_PULSE_SEC:
+                            _refill["open_sec"] += _rnow - _refill["phase_ts"]
+                            bridge.call("refill_off")
+                            set_pump("refill", False)
+                            _refill["valve_open"] = False
+                            _refill["phase_ts"] = _rnow
+                            if _refill["open_sec"] >= REFILL_TIMEOUT_SEC:
+                                print(f"[FSM] REFILLING: budget acqua esaurito "
+                                      f"({_refill['open_sec']:.0f}s di valvola) → ERROR")
+                                _error_info["short"] = "rabbocco fallito"
+                                _error_info["full"] = (
+                                    f"Rabbocco fallito il {now_dt.strftime('%d/%m alle %H:%M')}. "
+                                    f"{_refill['pulses']} impulsi per {_refill['open_sec']:.0f}s "
+                                    f"di valvola aperta (budget {REFILL_TIMEOUT_SEC}s), "
+                                    f"galleggiante ancora LOW. "
+                                    f"Verifica che arrivi acqua al rabbocco e che il "
+                                    f"galleggiante sia libero di muoversi. "
+                                    f"L'impianto riparte da solo appena il livello risale."
+                                )
+                                enter_state(State.ERROR)
+                                lcd_show_status(6)
+                            else:
+                                print(f"[FSM] REFILLING: impulso chiuso "
+                                      f"({_refill['open_sec']:.0f}/{REFILL_TIMEOUT_SEC}s), "
+                                      f"assestamento {REFILL_SETTLE_SEC}s")
+                    elif _rnow - _refill["phase_ts"] >= REFILL_SETTLE_SEC:
+                        # Assestamento finito e livello ancora basso: altro impulso.
+                        print(f"[FSM] REFILLING: livello ancora basso dopo l'assestamento "
+                              f"→ nuovo impulso ({_refill['open_sec']:.0f}/{REFILL_TIMEOUT_SEC}s usati)")
+                        bridge.call("refill_on")
+                        set_pump("refill", True)
+                        _refill["valve_open"] = True
+                        _refill["phase_ts"] = _rnow
+                        _refill["pulses"] += 1
 
                 elif state == State.IRRIGATING:
                     if elapsed_in_state() > IRRIGATION_SEC:
@@ -2542,6 +2604,7 @@ def main_loop():
                             print("[FSM] ERROR → IDLE (recovery automatico)")
                             _error_ok_count = 0
                             _error_last_alert_ts = 0  # pronto per il prossimo ERROR
+                            _error_info.update(short=None, full=None)
                             enter_state(State.IDLE)
                             lcd_show_status(0)
                     else:

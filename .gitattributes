@@ -9,3 +9,4 @@ python/requirements_sim.txt export-ignore
 .gitignore             export-ignore
 .gitattributes         export-ignore
 deploy.sh              export-ignore
+board/                 export-ignore

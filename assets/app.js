@@ -884,6 +884,7 @@ function initSocketIO() {
             // detail = "pH" | "EC": durante DOSING mostra cosa sta correggendo
             statusEl.textContent = msg.detail ? `${msg.state} · ${msg.detail}` : msg.state;
             statusEl.className = 'status-value ' + msg.state;
+            statusEl.title = msg.detail_full || '';
         }
         // Avvia timer dal punto zero (transizione appena avvenuta)
         initStateTimer(msg.state, msg.duration_sec ?? null, 0);
@@ -979,6 +980,9 @@ async function reconcileSystemState() {
             if (statusEl) {
                 statusEl.textContent = data.state_detail ? `${data.state} · ${data.state_detail}` : data.state;
                 statusEl.className = 'status-value ' + data.state;
+                // Tooltip nativo: in ERROR spiega causa e cosa controllare, senza
+                // allungare l'header. Vuoto negli altri stati così non resta appeso.
+                statusEl.title = data.state_detail_full || '';
             }
             initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
             updateActionButtons(data.state);

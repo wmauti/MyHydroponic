@@ -12,7 +12,17 @@ DEFAULT_CONFIG = {
     "timings": {
         "interval": 30,
         "startup_settling_sec": 10,
-        "refill_timeout_sec": 120,
+        # Budget TOTALE di valvola aperta per un rabbocco, sommato su tutti gli impulsi.
+        # È il tetto di sicurezza contro il galleggiante bloccato, non la durata di un
+        # singolo tentativo: quella è refill_pulse_sec. Non deve stimare "quanta acqua
+        # serve" — a quello pensa il galleggiante, che chiude appena il livello è OK.
+        # Tarato sullo storico della board (52 rabbocchi, lug-ago 2026): mediana 30s,
+        # massimo riuscito 143s. 200s sta appena sopra quel massimo: prudente finché non
+        # si misura sul posto quanta acqua serve davvero dopo un fermo lungo (allora si
+        # alza — il galleggiante chiude comunque appena il livello è OK).
+        "refill_timeout_sec": 200,
+        "refill_pulse_sec": 60,    # quanto resta aperta la valvola per impulso
+        "refill_settle_sec": 90,   # pausa a valvola chiusa per far assestare il livello
         "irrigation_sec": 180,
         "drain_wait_sec": 300,
         "recirculation_sec": 120,

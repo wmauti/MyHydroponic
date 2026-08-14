@@ -9,6 +9,7 @@ ai dosaggi di nutrienti/acido, all'irrigazione (diluizione) e alla deriva
 naturale (assorbimento vegetale / perdita CO2).
 """
 import math
+import os
 import random
 import time
 
@@ -50,7 +51,11 @@ class MockBridge:
 
         # livello vasca simulato: distanza (cm) dalla superficie misurata
         # dall'ultrasuoni. Pieno ≈ 8 cm, vuoto ≈ 30 cm. Parte appena sopra "pieno".
-        self._level_cm = 12.0
+        # SIM_LEVEL_CM parte da un livello scelto (>=28 → galleggiante LOW) e
+        # SIM_REFILL_BROKEN=1 finge una valvola che non porta acqua: servono a
+        # esercitare il rabbocco a impulsi senza aspettare l'evaporazione.
+        self._level_cm = float(os.environ.get("SIM_LEVEL_CM", 12.0))
+        self._refill_broken = os.environ.get("SIM_REFILL_BROKEN") == "1"
 
     # ── modello fisico ──────────────────────────────────────────────────
     def _update_physics(self):
@@ -82,7 +87,7 @@ e deriva naturale. Chiamato automaticamente da ogni RPC."""
 
         # 2.b) livello vasca (distanza ultrasuoni): refill abbassa la distanza
         # (acqua sale), irrigazione + evaporazione la alzano (acqua scende).
-        if self._refill_on:
+        if self._refill_on and not self._refill_broken:
             self._level_cm -= 0.5 * dt          # ~0.5 cm/s → riempie in ~45 s
         if self._irrigation_on:
             self._level_cm += 0.03 * dt         # leggero calo durante l'irrigazione

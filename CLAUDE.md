@@ -89,13 +89,18 @@ caches: add the folder line; don't enumerate inside.
 ├── app.yaml                  — App Lab manifest (name IDROPONICA; bricks dbstorage_tsstore, web_ui)
 ├── deploy.sh                 — build dello zip per l'import App Lab: git archive + config vivi via ssh dalla board
 ├── litime_reader.ino         — parked Arduino BLE prototype; protocol reference ported to python/litime_battery.py (NOT compiled — MCU has no BLE)
-├── .gitattributes            — export-ignore: cosa resta fuori dallo zip di deploy (md, docs/, python/sim/, deploy.sh)
+├── .gitattributes            — export-ignore: cosa resta fuori dallo zip di deploy (md, docs/, python/sim/, deploy.sh, board/)
 ├── .gitignore                — VCS ignore rules (config/ except .gitkeep, caches, venv)
 ├── .mcp.json                 — MCP server config for Claude Code
 ├── claude-flow.config.json   — claude-flow tooling config
 ├── content.md                — generated: UNO Q User Manual dump (wiki vault source cache)
 ├── hot.md                    — generated: "hot cache" summary of the UNO Q wiki vault
 ├── index.md                  — generated: index of the UNO Q wiki vault
+│
+├── board/                    — script di sistema della board (fuori dallo zip di deploy, si installano a mano)
+│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, escalation restart router → reboot
+│   ├── install-board-fixes.sh — installer idempotente (watchdog + journald 200M + tailscaled quiet + cron batteria)
+│   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl finti
 │
 ├── python/                   — MPU brain (Debian Linux): FSM, dosing/PID, REST + Socket.IO
 │   ├── main.py               — entry; FSM main_loop(), REST/Socket.IO handlers, enter_state()
