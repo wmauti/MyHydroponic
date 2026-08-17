@@ -22,7 +22,13 @@ cat >/etc/cron.d/idro-watchdog <<'EOF'
 EOF
 chmod 644 /etc/cron.d/idro-watchdog
 
-if [ -f "$ENV_FILE" ]; then
+if [ -f /tmp/idro-watchdog.env ]; then
+	# Credenziali preparate a parte e caricate via scp: così il token non passa dalla
+	# riga di comando (finirebbe nella history e nella lista processi).
+	echo "→ credenziali Telegram: installo quelle caricate in /tmp"
+	install -m 600 /tmp/idro-watchdog.env "$ENV_FILE"
+	rm -f /tmp/idro-watchdog.env
+elif [ -f "$ENV_FILE" ]; then
 	echo "→ credenziali Telegram: $ENV_FILE già presente, lasciato com'è"
 else
 	echo "→ credenziali Telegram: creo $ENV_FILE da compilare"

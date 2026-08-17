@@ -13,7 +13,10 @@ mkdir -p "$TMP/bin" "$TMP/state"
 echo "999999.0 0.0" >"$TMP/uptime"
 printf 'TG_TOKEN=fake\nTG_CHAT=42\n' >"$TMP/env"
 
-for c in systemctl reboot sleep; do
+# NB: si stubba solo `systemctl` e `sleep`. NON si stubba `reboot`: su questa board quel
+# binario non esiste, e stubbarlo aveva mascherato il bug del 17/08 (watchdog che
+# notificava riavvii mai avvenuti). Il riavvio deve passare da `systemctl reboot`.
+for c in systemctl sleep; do
 	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$TMP" >"$TMP/bin/$c"
 	chmod +x "$TMP/bin/$c"
 done
@@ -53,7 +56,7 @@ assert "sano: nessuna azione" "$(calls)" ""
 : >"$TMP/sensors"
 run
 assert "tick 1: riavvia il router" "$(calls | grep -c 'systemctl restart arduino-router')" "1"
-assert "tick 1: niente reboot" "$(calls | grep -c '^reboot')" "0"
+assert "tick 1: niente reboot" "$(calls | grep -c 'systemctl reboot')" "0"
 assert "tick 1: avvisa una volta" "$(calls | grep -c 'TG.*sensori')" "1"
 
 run
@@ -61,11 +64,11 @@ assert "tick 2: attende" "$(calls | grep -c 'systemctl restart')" "1"
 assert "tick 2: non rimanda lo stesso avviso" "$(calls | grep -c 'TG.*sensori')" "1"
 
 run
-assert "tick 3: riavvia la board" "$(calls | grep -c '^reboot')" "1"
+assert "tick 3: riavvia la board con systemctl" "$(calls | grep -c 'systemctl reboot')" "1"
 assert "tick 3: avvisa del reboot" "$(calls | grep -c 'TG.*riavvio la board')" "1"
 
 run
-assert "tick 4: cooldown, nessun secondo reboot" "$(calls | grep -c '^reboot')" "1"
+assert "tick 4: cooldown, nessun secondo reboot" "$(calls | grep -c 'systemctl reboot')" "1"
 
 # ── ritorno alla normalità ─────────────────────────────────────────────────
 echo "[SENSOR] T=25.1" >"$TMP/sensors"

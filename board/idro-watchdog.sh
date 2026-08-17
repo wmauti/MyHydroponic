@@ -61,6 +61,17 @@ notify_once() {
 	notify "$*"
 }
 
+# Su questa board il binario `reboot` NON esiste (verificato 2026-08-17): chiamarlo
+# falliva in silenzio e il watchdog restava a notificare riavvii che non avvenivano,
+# con l'impianto fermo 12h. systemctl c'è ed è la via buona. Se fallisce anche quella
+# lo diciamo, invece di fingere di aver fatto qualcosa.
+do_reboot() {
+	systemctl reboot && return 0
+	log "systemctl reboot FALLITO — la board non si riavvia da sola"
+	notify "⚠️ Impianto bloccato e non riesco a riavviare la board da solo. Serve un intervento manuale."
+	return 1
+}
+
 mkdir -p "$STATE"
 now=$(date +%s)
 
@@ -95,7 +106,7 @@ if [ "$readings" -eq 0 ]; then
 		log "gradino 2: restart inefficace, reboot"
 		echo "$now" >"$STATE/last_reboot"
 		notify "🔄 Impianto: il restart non è bastato, riavvio la board."
-		reboot
+		do_reboot
 		;;
 	esac
 	exit 0
