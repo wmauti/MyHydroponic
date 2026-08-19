@@ -98,6 +98,7 @@ caches: add the folder line; don't enumerate inside.
 ├── index.md                  — generated: index of the UNO Q wiki vault
 │
 ├── board/                    — script di sistema della board (fuori dallo zip di deploy, si installano a mano)
+│   ├── backup-restore.sh     — backup/ripristino di config+InfluxDB+credenziali prima di un update di sistema
 │   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, escalation restart router → reboot
 │   ├── install-board-fixes.sh — installer idempotente (watchdog + journald 200M + tailscaled quiet + cron batteria)
 │   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl finti
