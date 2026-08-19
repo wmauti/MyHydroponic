@@ -34,6 +34,7 @@ ERROR_NOTIFY_AFTER="${ERROR_NOTIFY_AFTER:-900}"  # ERROR da >15 min prima di dis
 STATE="${STATE:-/var/lib/idro-watchdog}"
 LOG="${LOG:-/var/log/idro-watchdog.log}"
 UPTIME_FILE="${UPTIME_FILE:-/proc/uptime}"
+PAUSE_FILE="${PAUSE_FILE:-/tmp/idro-watchdog-pause}"
 ENV_FILE="${ENV_FILE:-/etc/idro-watchdog.env}"
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
@@ -77,6 +78,24 @@ now=$(date +%s)
 
 # ponytail: durante il boot l'app non ha ancora avuto modo di parlare con l'MCU
 [ "$(cut -d. -f1 "$UPTIME_FILE")" -lt "$GRACE" ] && exit 0
+
+# Pausa manuale, per gli aggiornamenti di sistema: durante un update i container sono
+# giù e il watchdog li scambierebbe per un guasto, arrivando a riavviare la board a
+# metà di un apt upgrade. Il file sta in /tmp di proposito — si crea senza sudo e
+# sparisce da solo al reboot — e contiene una SCADENZA, perché un watchdog spento e
+# dimenticato è peggio di uno che si intromette:
+#   ssh arduino@idroino "date -d '+90 minutes' +%s > /tmp/idro-watchdog-pause"
+#   ssh arduino@idroino "rm -f /tmp/idro-watchdog-pause"     # riattiva subito
+if [ -f "$PAUSE_FILE" ]; then
+	until_ts=$(cat "$PAUSE_FILE" 2>/dev/null || echo 0)
+	case "$until_ts" in '' | *[!0-9]*) until_ts=0 ;; esac # file illeggibile = pausa finita
+	if [ "$now" -lt "$until_ts" ]; then
+		log "in pausa per altri $(((until_ts - now) / 60)) min"
+		exit 0
+	fi
+	log "pausa scaduta, riprendo la sorveglianza"
+	rm -f "$PAUSE_FILE"
+fi
 
 readings=$(docker logs --since "$WINDOW" "$CONTAINER" 2>&1 | grep -c '^\[SENSOR\]')
 

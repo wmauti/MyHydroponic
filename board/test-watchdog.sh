@@ -42,7 +42,7 @@ chmod +x "$TMP/bin/docker" "$TMP/bin/curl"
 status() { printf '{"state":"%s","state_elapsed_sec":%s,"state_detail_full":"%s"}' "$1" "$2" "${3:-}" >"$TMP/status.json"; }
 run() {
 	PATH="$TMP/bin:$PATH" STATE="$TMP/state" LOG="$TMP/log" UPTIME_FILE="$TMP/uptime" \
-		ENV_FILE="$TMP/env" sh "$WD"
+		ENV_FILE="$TMP/env" PAUSE_FILE="$TMP/pause" sh "$WD"
 }
 calls() { cat "$TMP/calls" 2>/dev/null || true; }
 assert() { [ "$2" = "$3" ] || { echo "FAIL: $1 — atteso '$3', ottenuto '$2'"; echo "--- calls ---"; calls; exit 1; }; }
@@ -93,6 +93,31 @@ assert "ERROR: non ripete l'avviso" "$(calls | grep -c 'TG.*ERRORE')" "1"
 status IDLE 30
 run
 assert "dopo l'ERROR risolto: avvisa il rientro" "$(calls | grep -c 'TG.*tornato operativo')" "2"
+
+# ── pausa manuale (aggiornamenti di sistema) ───────────────────────────────
+# È il caso che protegge la board da un reboot a metà di un apt upgrade.
+: >"$TMP/sensors"   # impianto "guasto": senza pausa il watchdog agirebbe
+rm -f "$TMP/state/fails" "$TMP/state/notified"
+before=$(calls | wc -l)
+date -v+1H +%s 2>/dev/null >"$TMP/pause" || date -d '+1 hour' +%s >"$TMP/pause"
+run
+assert "in pausa: non tocca niente" "$(calls | wc -l)" "$before"
+assert "in pausa: non conta i fallimenti" "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" "0"
+
+echo "1" >"$TMP/pause"   # scadenza nel 1970 = pausa finita
+run
+assert "pausa scaduta: torna a intervenire" "$(calls | grep -c 'systemctl restart arduino-router')" "2"
+[ -f "$TMP/pause" ] && { echo "FAIL: il file di pausa scaduto andava rimosso"; exit 1; }
+
+# File illeggibile: non deve valere come pausa infinita. Non si guardano le `calls`
+# perché questo tick cade nel ramo "attendi un giro", che di proposito non esegue
+# comandi: il segnale è che il watchdog ha ripreso a contare e ha buttato il file.
+printf 'garbage' >"$TMP/pause"
+prev=$(cat "$TMP/state/fails" 2>/dev/null || echo 0)
+run
+[ "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" -gt "$prev" ] ||
+	{ echo "FAIL: pausa corrotta trattata come attiva"; exit 1; }
+[ -f "$TMP/pause" ] && { echo "FAIL: file di pausa illeggibile andava rimosso"; exit 1; }
 
 # ── grace period ───────────────────────────────────────────────────────────
 : >"$TMP/sensors"
