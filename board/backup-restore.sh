@@ -106,6 +106,11 @@ cmd_restore() {
 	echo "→ carico l'archivio"
 	scp -q "$tgz" "$BOARD:$REMOTE_TGZ"
 
+	# Il watchdog va messo a tacere prima di fermare l'app, o al terzo tick riavvia
+	# la board nel mezzo del ripristino. La pausa scade da sola dopo 30 minuti.
+	echo "→ metto in pausa il watchdog per 30 minuti"
+	$SSH "$BOARD" "date -d '+30 minutes' +%s > /tmp/idro-watchdog-pause"
+
 	# Qui invece si ferma tutto: si sta sostituendo il DB sotto i piedi dell'app.
 	# Il bridge può piantarsi, ma la procedura di restore prevede comunque deploy.sh
 	# (che riavvia l'app) e il watchdog copre il resto.
@@ -147,6 +152,9 @@ Dati ripristinati. Restano due passi, in quest'ordine:
       finite in /tmp/idro-watchdog.env)
 
 Poi verifica letture sensori e il messaggio Telegram di rientro.
+
+Il watchdog e' in pausa per 30 minuti e riparte da solo. Per riattivarlo subito:
+  ssh arduino@idroino "rm -f /tmp/idro-watchdog-pause"
 NEXT
 }
 
