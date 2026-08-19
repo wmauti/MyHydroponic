@@ -1,22 +1,25 @@
 #!/bin/bash
 # Backup e ripristino di ciò che vive SOLO sulla board, in vista di un aggiornamento
-# di sistema (Settings → Update, o il flash in EDL mode che azzera tutto tranne
-# /home/arduino).
+# di sistema (App Lab → Settings → Update, o il flash in EDL mode che azzera tutto
+# tranne /home/arduino).
 #
 #   ./board/backup-restore.sh list      # cosa verrebbe salvato, senza toccare niente
 #   ./board/backup-restore.sh backup    # scarica un .tgz in backups/
 #   ./board/backup-restore.sh restore <file.tgz>
 #
+# Gira sul PC, non sulla board: è lui che si collega via ssh.
+#
 # Salva solo l'IRRIPRODUCIBILE:
 #   - config/    configurazione viva + storici (fsm, dosaggi, refill, calibrazione pH)
 #   - data/      InfluxDB, cioè tutto lo storico delle misure (bind mount, ~35M)
-#   - /etc/idro-watchdog.env   credenziali Telegram del watchdog
 #   - crontab di arduino       lettura batteria via BLE
+#   - /etc/idro-watchdog.env   credenziali Telegram, SOLO se sudo passa senza password
 #
 # NON salva il resto perché è già ricreabile, e ricrearlo è più sicuro che ripristinarlo
 # sopra un sistema aggiornato:
-#   - il codice dell'app        → ./deploy.sh
-#   - watchdog, cron.d, journald, override tailscaled → board/install-board-fixes.sh
+#   - il codice dell'app       → ./deploy.sh
+#   - watchdog, cron.d, journald, override tailscaled, credenziali Telegram
+#                              → board/install-board-fixes.sh
 set -euo pipefail
 
 BOARD="${BOARD:-arduino@100.83.148.42}"          # idroino via Tailscale
@@ -24,13 +27,17 @@ APP="/home/arduino/ArduinoApps/idroponica"
 DEST="${BACKUP_DIR:-backups}"
 SSH="ssh -o ConnectTimeout=15"
 REMOTE_TGZ="/tmp/idro-backup.tgz"
+# Si ferma SOLO InfluxDB, mai il container dell'app. Fermare `idroponica-main-1`
+# fa perdere al router il canale su ttyHS1 e pianta il bridge MCU: successo davvero
+# il 19/08/2026, il primo backup ha causato il guasto che il watchdog ha poi dovuto
+# riparare con un reboot. L'app resta su e tollera il DB assente: ogni write è dentro
+# un try/except che logga "[DB] ... write fail" e prosegue.
+CONTAINERS="idroponica-dbstorage-influx-1"
 
-# Path DENTRO il tar, relativi a / (tar -C / li rimette al posto giusto al restore)
-PATHS="home/arduino/ArduinoApps/idroponica/config
-home/arduino/ArduinoApps/idroponica/data
-etc/idro-watchdog.env"
+# Path dell'app dentro il tar, relativi a / (li rimettiamo a posto noi al restore)
+DATA_PATHS="home/arduino/ArduinoApps/idroponica/config home/arduino/ArduinoApps/idroponica/data"
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 1; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \?//'; exit 1; }
 
 cmd_list() {
 	echo "→ cosa c'è da salvare su $BOARD"
@@ -38,7 +45,7 @@ cmd_list() {
 		du -sh $APP/config $APP/data 2>/dev/null
 		echo
 		echo 'credenziali watchdog:'
-		[ -e /etc/idro-watchdog.env ] && echo '  /etc/idro-watchdog.env presente (serve sudo per leggerlo)' || echo '  ASSENTE'
+		[ -e /etc/idro-watchdog.env ] && echo '  /etc/idro-watchdog.env presente' || echo '  ASSENTE'
 		echo
 		echo 'crontab di arduino:'
 		crontab -l 2>/dev/null | grep -v '^#' | sed 's/^/  /' || echo '  (vuoto)'
@@ -50,23 +57,30 @@ cmd_backup() {
 	local out="$DEST/idro-backup-$(date +%Y%m%d-%H%M).tgz"
 
 	# I container si fermano durante il tar: copiare i file di InfluxDB mentre scrive
-	# darebbe un backup potenzialmente incoerente. Si usa docker e non
+	# darebbe un backup che sembra valido e non lo è. Si usa docker e non
 	# `arduino-app-cli app restart`, che ricompilerebbe lo sketch (minuti invece di
 	# secondi). Downtime ~1 minuto, irrilevante per l'impianto.
-	echo "→ fermo i container per un backup coerente"
-	$SSH "$BOARD" "docker stop idroponica-main-1 idroponica-dbstorage-influx-1 >/dev/null"
+	echo "→ fermo InfluxDB (l'app resta su: fermarla pianterebbe il bridge MCU)"
+	$SSH "$BOARD" "docker stop $CONTAINERS >/dev/null"
 
-	echo "→ creo l'archivio sulla board (serve la password per /etc/idro-watchdog.env)"
-	# shellcheck disable=SC2029  # espansione locale voluta: la lista path è definita qui
-	ssh -t "$BOARD" "
-		crontab -l 2>/dev/null > /tmp/crontab-arduino.txt || : > /tmp/crontab-arduino.txt
-		sudo tar czf $REMOTE_TGZ -C / $(echo $PATHS | tr '\n' ' ') -C /tmp crontab-arduino.txt
-		sudo chown arduino $REMOTE_TGZ
-		rm -f /tmp/crontab-arduino.txt
+	echo "→ creo l'archivio sulla board"
+	$SSH "$BOARD" "
+		set -e
+		rm -rf /tmp/idro-extra && mkdir -p /tmp/idro-extra
+		crontab -l 2>/dev/null > /tmp/idro-extra/crontab-arduino.txt || : > /tmp/idro-extra/crontab-arduino.txt
+		# Le credenziali stanno in /etc, root e 600. Se sudo non passa senza password
+		# si prosegue lo stesso: TG_TOKEN e TG_CHAT si rimettono con install-board-fixes.sh.
+		if sudo -n cp /etc/idro-watchdog.env /tmp/idro-extra/ 2>/dev/null; then
+			sudo -n chown \$(id -u):\$(id -g) /tmp/idro-extra/idro-watchdog.env
+		else
+			echo '   nota: credenziali Telegram non incluse (servirebbe la password) — si ricreano con install-board-fixes.sh'
+		fi
+		tar czf $REMOTE_TGZ -C / $DATA_PATHS -C /tmp/idro-extra .
+		rm -rf /tmp/idro-extra
 	"
 
-	echo "→ riavvio i container"
-	$SSH "$BOARD" "docker start idroponica-dbstorage-influx-1 idroponica-main-1 >/dev/null"
+	echo "→ riavvio InfluxDB"
+	$SSH "$BOARD" "docker start $CONTAINERS >/dev/null"
 
 	echo "→ scarico l'archivio"
 	scp -q "$BOARD:$REMOTE_TGZ" "$out"
@@ -74,19 +88,17 @@ cmd_backup() {
 
 	echo
 	echo "Backup: $out ($(du -h "$out" | cut -f1))"
-	echo "Contenuto:"
-	tar tzf "$out" | awk -F/ '{print $1"/"$2"/"$3}' | sort -u | sed 's/^/  /' | head -8
-	echo
-	echo "Verifica che l'impianto sia ripartito:"
-	echo "  $SSH $BOARD 'docker logs --since 2m idroponica-main-1 | grep -c \"^\\[SENSOR\\]\"'"
+	tar tzf "$out" | grep -cE 'influx-data' | xargs -I{} echo "  file InfluxDB: {}"
+	tar tzf "$out" | grep -E '^\./' | sed 's/^/  extra: /'
+	echo "  file config:   $(tar tzf "$out" | grep -c 'idroponica/config/')"
 }
 
 cmd_restore() {
 	local tgz="${1:-}"
-	[ -f "$tgz" ] || { echo "ERRORE: passa il file di backup — ./board/backup-restore.sh restore <file.tgz>"; exit 1; }
+	[ -f "$tgz" ] || { echo "ERRORE: passa il file — ./board/backup-restore.sh restore <file.tgz>"; exit 1; }
 
-	echo "Sto per SOVRASCRIVERE sulla board:"
-	tar tzf "$tgz" | awk -F/ '{print $1"/"$2"/"$3}' | sort -u | sed 's/^/  /' | head -8
+	echo "Sto per sostituire config/ e data/ (InfluxDB) sulla board con il contenuto di:"
+	echo "  $tgz  ($(du -h "$tgz" | cut -f1))"
 	printf "Procedo? [scrivi 'si'] "
 	read -r ans
 	[ "$ans" = "si" ] || { echo "annullato"; exit 1; }
@@ -94,20 +106,31 @@ cmd_restore() {
 	echo "→ carico l'archivio"
 	scp -q "$tgz" "$BOARD:$REMOTE_TGZ"
 
+	# Qui invece si ferma tutto: si sta sostituendo il DB sotto i piedi dell'app.
+	# Il bridge può piantarsi, ma la procedura di restore prevede comunque deploy.sh
+	# (che riavvia l'app) e il watchdog copre il resto.
 	echo "→ fermo i container"
 	$SSH "$BOARD" "docker stop idroponica-main-1 idroponica-dbstorage-influx-1 >/dev/null 2>&1 || true"
 
-	echo "→ ripristino (serve la password)"
-	ssh -t "$BOARD" "
+	# Si estrae in una dir temporanea e poi si sposta: estrarre direttamente in / con
+	# un tar che contiene anche path di sistema è un modo comodo per rovinare la board.
+	echo "→ ripristino dati"
+	$SSH "$BOARD" "
 		set -e
-		# Il DB va sostituito, non fuso: un update potrebbe aver lasciato un InfluxDB
-		# vergine e mischiarci sopra i vecchi file darebbe uno stato incoerente.
-		sudo rm -rf $APP/data
-		sudo tar xzf $REMOTE_TGZ -C /
-		sudo chown -R arduino:arduino $APP/config $APP/data
-		sudo chmod 600 /etc/idro-watchdog.env 2>/dev/null || true
-		[ -s /crontab-arduino.txt ] && crontab /crontab-arduino.txt && sudo rm -f /crontab-arduino.txt
-		rm -f $REMOTE_TGZ
+		rm -rf /tmp/idro-restore && mkdir -p /tmp/idro-restore
+		tar xzf $REMOTE_TGZ -C /tmp/idro-restore
+		# Il DB va sostituito, non fuso: un update può aver lasciato un InfluxDB vergine
+		# e mischiarci sopra i vecchi file darebbe uno stato incoerente.
+		rm -rf $APP/data $APP/config
+		cp -a /tmp/idro-restore/home/arduino/ArduinoApps/idroponica/config $APP/config
+        cp -a /tmp/idro-restore/home/arduino/ArduinoApps/idroponica/data   $APP/data
+		[ -s /tmp/idro-restore/crontab-arduino.txt ] && crontab /tmp/idro-restore/crontab-arduino.txt && echo '   crontab ripristinato'
+		if [ -f /tmp/idro-restore/idro-watchdog.env ]; then
+			sudo -n install -m 600 -o root -g root /tmp/idro-restore/idro-watchdog.env /etc/idro-watchdog.env 2>/dev/null \
+				&& echo '   credenziali Telegram ripristinate' \
+				|| cp /tmp/idro-restore/idro-watchdog.env /tmp/idro-watchdog.env
+		fi
+		rm -rf /tmp/idro-restore $REMOTE_TGZ
 	"
 
 	echo "→ riavvio i container"
@@ -117,11 +140,13 @@ cmd_restore() {
 
 Dati ripristinati. Restano due passi, in quest'ordine:
 
-  1. ./deploy.sh                                            (rimette il codice dell'app)
-  2. ssh -t arduino@idroino "sudo /tmp/install-board-fixes.sh"
-     (prima: scp board/*.sh arduino@idroino:/tmp/)          (rimette watchdog e mitigazioni)
+  1. ./deploy.sh                             (rimette il codice e ricompila lo sketch)
+  2. scp board/*.sh arduino@idroino:/tmp/
+     ssh -t arduino@idroino "sudo /tmp/install-board-fixes.sh"
+     (rimette watchdog, cron, journald, e le credenziali Telegram se erano
+      finite in /tmp/idro-watchdog.env)
 
-Poi controlla che arrivi il messaggio Telegram di rientro e che l'impianto legga i sensori.
+Poi verifica letture sensori e il messaggio Telegram di rientro.
 NEXT
 }
 
