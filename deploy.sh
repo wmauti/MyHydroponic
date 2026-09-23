@@ -5,7 +5,8 @@
 #   2. gate FSM: non si deploya con un ciclo in corso (override: FORCE=1 ./deploy.sh)
 #   3. stop app → sync atomico del solo codice → restart (arduino-app-cli)
 #      config/ e data/ (InfluxDB) sulla board NON vengono toccati
-#   4. health check API + mcu_healthy + pulizia (docker, log batteria)
+#   4. health check API + mcu_healthy + retention InfluxDB rimessa a 1 anno (il restart
+#      la resetta a 7 giorni) + pulizia (docker, log batteria)
 #
 # Rollback: git checkout <commit-buono> -- . && commit, poi ./deploy.sh
 set -euo pipefail
@@ -97,16 +98,28 @@ else
     echo "ATTENZIONE: mcu_healthy=false — MCU non risponde al bridge (sketch flash?)"
 fi
 
-# La retention del bucket e' 168h di default: se App Lab ricrea il container InfluxDB
-# lo storico torna a sparire ogni settimana, e in silenzio. Qui si controlla soltanto —
-# il fix sta in board/install-board-fixes.sh, che va rilanciato.
+# Retention del bucket: il restart qui sopra ricrea il container InfluxDB e App Lab la
+# rimette al default di 168h (visto al deploy del 23/09/2026). Lasciata cosi', il servizio
+# di retention cancella lo storico piu' vecchio di 7 giorni al primo giro. Si riporta
+# subito a 1 anno, con la stessa logica di board/install-board-fixes.sh: per NOME del
+# bucket (l'ID cambia dopo un flash EDL) e senza mai accorciare una retention infinita (0s).
 ret=$($SSH "$BOARD" 'C=idroponica-dbstorage-influx-1
 T=$(docker inspect $C --format "{{range .Config.Env}}{{println .}}{{end}}" | sed -n "s/^INFLUXDB_ADMIN_TOKEN=//p")
-docker exec $C influx bucket list --org arduino --token "$T" 2>/dev/null | grep -w arduinostorage | cut -f3' 2>/dev/null || true)
-case "$ret" in
-  8760h*) echo "OK: retention InfluxDB $ret" ;;
-  "")     echo "ATTENZIONE: retention InfluxDB non leggibile" ;;
-  *)      echo "ATTENZIONE: retention InfluxDB e' $ret (default 168h = 7 giorni) — rilancia board/install-board-fixes.sh" ;;
+bucket_row() { docker exec $C influx bucket list --org arduino --token "$T" 2>/dev/null | awk "\$2==\"arduinostorage\"{print \$1, \$3}"; }
+ROW=$(bucket_row); BEFORE=${ROW#* }
+case "$BEFORE" in
+  ""|8760h0m0s|0s) ;;
+  *) docker exec $C influx bucket update --id "${ROW%% *}" --token "$T" --retention 8760h >/dev/null 2>&1 ;;
+esac
+ROW=$(bucket_row)
+echo "$BEFORE ${ROW#* }"' 2>/dev/null || true)
+ret_before=${ret%% *}; ret_after=${ret##* }
+case "$ret_after" in
+  8760h0m0s|0s)
+    if [ "$ret_before" = "$ret_after" ]; then echo "OK: retention InfluxDB $ret_after"
+    else echo "OK: retention InfluxDB riportata da ${ret_before:-?} a $ret_after (il restart l'aveva resettata)"; fi ;;
+  "") echo "ATTENZIONE: retention InfluxDB non leggibile — controllala a mano, lo storico potrebbe scadere a 7 giorni" ;;
+  *)  echo "ATTENZIONE: retention InfluxDB ferma a $ret_after, update fallito — rilancia board/install-board-fixes.sh" ;;
 esac
 
 echo "→ pulizia board (immagini docker orfane, log batteria >5MB)"

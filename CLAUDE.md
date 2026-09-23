@@ -56,8 +56,10 @@ tutto lo storico delle measure sparisce dopo una settimana — silenziosamente, 
 backup non aiutano perché è il DB stesso a scadere gli shard. Verificato il 03/09/2026:
 sopravvivevano solo gli shard 25 e 26, e `/api/liquids/consumption` rispondeva su 8
 punti. Il fix (retention a `8760h`) sta in `board/install-board-fixes.sh` ed è
-idempotente; `deploy.sh` controlla e avvisa se torna a 168h — perché App Lab, ricreando
-il container, la rimette al default. **Prima di progettare qualsiasi analisi storica,
+idempotente. App Lab, ricreando il container a **ogni** restart dell'app (quindi a ogni
+deploy), la rimette al default: `deploy.sh` la riporta a 8760h subito dopo il restart
+(visto il 23/09/2026: 168h dopo il deploy). Un restart fatto da App Lab a mano la
+resetta ugualmente — lì va rilanciato `install-board-fixes.sh`. **Prima di progettare qualsiasi analisi storica,
 controllare quanto storico esiste davvero**, non quanto ne chiede l'endpoint.
 
 Corollario: `on_export_csv`/`read_samples` usano `limit=20000` per measure e tagliano
