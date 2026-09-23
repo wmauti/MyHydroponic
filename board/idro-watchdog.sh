@@ -15,7 +15,7 @@
 #    non può ripararlo: si notifica e si aspetta l'intervento. Nessun restart, che
 #    peggiorerebbe le cose azzerando lo stato.
 #
-# Salute del bridge = presenza di letture [SENSOR] nel log del container. Usiamo quelle
+# Salute del bridge = eta' dell'ultima lettura [SENSOR] nel log del container. Usiamo quelle
 # invece di mcu_healthy / mcu_last_ok_sec_ago dell'API perche' quei due ripartono da zero
 # a ogni riavvio dell'app: dopo un nostro restart direbbero "sano" per 10 minuti e il
 # watchdog ciclerebbe restart all'infinito senza mai arrivare al reboot.
@@ -27,7 +27,7 @@ set -u
 # ponytail: default overridabili da env solo per poterci girare test-watchdog.sh sopra
 CONTAINER="${CONTAINER:-idroponica-main-1}"
 API="${API:-http://localhost:7000/api/system_status}"
-WINDOW="${WINDOW:-5m}"                       # finestra di log in cui cercare le letture
+WINDOW_SEC="${WINDOW_SEC:-300}"              # ultima lettura piu' vecchia di cosi' = bridge muto
 GRACE="${GRACE:-600}"                        # nessun intervento nei primi 10 min di uptime
 REBOOT_COOLDOWN="${REBOOT_COOLDOWN:-21600}"  # 6h: se il reboot non risolve, non ciclare
 ERROR_NOTIFY_AFTER="${ERROR_NOTIFY_AFTER:-900}"  # ERROR da >15 min prima di disturbare
@@ -97,14 +97,27 @@ if [ -f "$PAUSE_FILE" ]; then
 	rm -f "$PAUSE_FILE"
 fi
 
-readings=$(docker logs --since "$WINDOW" "$CONTAINER" 2>&1 | grep -c '^\[SENSOR\]')
+# Eta' dell'ultima lettura. NON `docker logs --since`: per filtrare per tempo docker
+# rilegge il file json-file dall'inizio, e se contiene byte NUL — scrittura troncata da
+# uno spegnimento brusco, successo il 13/09/2026 staccando la corrente — abortisce con
+# "invalid character '\x00'" e restituisce zero righe, per sempre. Cosi' il watchdog ha
+# riavviato la board ogni 6h per due giorni mentre l'impianto irrigava regolarmente.
+# `--tail` legge dalla fine e non arriva alla parte corrotta.
+# ponytail: 200 righe bastano finche' [SENSOR] domina il log (~1 riga ogni 30s); a bridge
+# muto le righe di timeout le spingono fuori, ed e' giusto che risulti "nessuna lettura".
+last=$(docker logs --timestamps --tail 200 "$CONTAINER" 2>&1 | grep 'Z \[SENSOR\]' | tail -1 | cut -d' ' -f1)
+last_ts=0
+# Il controllo sul vuoto serve: `date -d ""` NON fallisce, restituisce la mezzanotte di
+# oggi (verificato sulla board). Senza, "nessuna lettura" poco dopo mezzanotte
+# risulterebbe fresca.
+[ -n "$last" ] && last_ts=$(date -d "$last" +%s 2>/dev/null || echo 0)
 
 # ── guasto 1: bridge muto → escalation ──────────────────────────────────────
-if [ "$readings" -eq 0 ]; then
+if [ $((now - last_ts)) -gt "$WINDOW_SEC" ]; then
 	fails=$(($(cat "$STATE/fails" 2>/dev/null || echo 0) + 1))
 	echo "$fails" >"$STATE/fails"
-	log "nessuna lettura sensore in $WINDOW (tick $fails)"
-	notify_once "bridge" "⚠️ Impianto: nessuna lettura dai sensori da $WINDOW. Il bridge verso l'MCU non risponde, provo a recuperare da solo (restart, poi reboot)."
+	log "nessuna lettura sensore da oltre ${WINDOW_SEC}s, ultima: ${last:-mai} (tick $fails)"
+	notify_once "bridge" "⚠️ Impianto: nessuna lettura dai sensori da $((WINDOW_SEC / 60))m. Il bridge verso l'MCU non risponde, provo a recuperare da solo (restart, poi reboot)."
 
 	case "$fails" in
 	1)

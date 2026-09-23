@@ -10,3 +10,4 @@ python/requirements_sim.txt export-ignore
 .gitattributes         export-ignore
 deploy.sh              export-ignore
 board/                 export-ignore
+forecast/    export-ignore

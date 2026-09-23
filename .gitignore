@@ -29,3 +29,12 @@ ruvector.db
 .serena/
 .mcp.json
 claude-flow.config.json
+
+# Backup della board (contengono InfluxDB e credenziali)
+backups/
+
+# Store locale del forecast (ricreabile con `run.py collect`)
+forecast/history.db
+forecast/__pycache__/
+forecast/data/
+forecast/hf-cache/

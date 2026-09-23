@@ -20,13 +20,38 @@ for c in systemctl sleep; do
 	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$TMP" >"$TMP/bin/$c"
 	chmod +x "$TMP/bin/$c"
 done
+# `logs --since` risponde come la board dal 13/09/2026: errore sul log corrotto e nessuna
+# riga. Se il watchdog tornasse a dipendere da --since, il caso di regressione in fondo
+# fallirebbe.
 cat >"$TMP/bin/docker" <<EOF
 #!/bin/sh
 case "\$1" in
-logs) cat "$TMP/sensors" 2>/dev/null || true ;;
+logs)
+	case "\$*" in
+	*--since*) echo "error from daemon in stream: Error grabbing logs: invalid character looking for beginning of value" ;;
+	*) cat "$TMP/sensors" 2>/dev/null || true ;;
+	esac ;;
 *) echo "docker \$*" >>"$TMP/calls" ;;
 esac
 EOF
+# `date -d` e' GNU (la board). Su macOS lo si imita SOLO nella forma usata dal watchdog,
+# `date -d <RFC3339> +%s`; il resto va al date vero. Sulla board lo stub non si installa:
+# li' il test deve esercitare il `date -d` reale.
+if ! date -d @0 +%s >/dev/null 2>&1; then
+	cat >"$TMP/bin/date" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-d" ]; then
+	exec python3 -c 'import sys, datetime as d
+try:
+    t = d.datetime.strptime(sys.argv[1][:19], "%Y-%m-%dT%H:%M:%S")
+except ValueError:
+    sys.exit(1)
+print(int(t.replace(tzinfo=d.timezone.utc).timestamp()))' "$2"
+fi
+exec /bin/date "$@"
+EOF
+	chmod +x "$TMP/bin/date"
+fi
 # curl: verso Telegram registra il testo, verso l'API restituisce lo stato finto
 cat >"$TMP/bin/curl" <<EOF
 #!/bin/sh
@@ -45,9 +70,15 @@ run() {
 		ENV_FILE="$TMP/env" PAUSE_FILE="$TMP/pause" sh "$WD"
 }
 calls() { cat "$TMP/calls" 2>/dev/null || true; }
+# Righe come le produce `docker logs --timestamps`. Conta l'eta', non la presenza.
+fresh() { echo "$(date -u +%Y-%m-%dT%H:%M:%S).123456789Z [SENSOR] T=${1:-25.0}" >"$TMP/sensors"; }
+stale() {
+	t=$(date -u -v-1H +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%S)
+	echo "$t.123456789Z [SENSOR] T=25.0" >"$TMP/sensors"
+}
 assert() { [ "$2" = "$3" ] || { echo "FAIL: $1 — atteso '$3', ottenuto '$2'"; echo "--- calls ---"; calls; exit 1; }; }
 
-echo "[SENSOR] T=25.0" >"$TMP/sensors"
+fresh 25.0
 status IDLE 60
 run
 assert "sano: nessuna azione" "$(calls)" ""
@@ -71,7 +102,7 @@ run
 assert "tick 4: cooldown, nessun secondo reboot" "$(calls | grep -c 'systemctl reboot')" "1"
 
 # ── ritorno alla normalità ─────────────────────────────────────────────────
-echo "[SENSOR] T=25.1" >"$TMP/sensors"
+fresh 25.1
 run
 assert "recupero: avvisa che è tornato su" "$(calls | grep -c 'TG.*tornato operativo')" "1"
 run
@@ -118,6 +149,21 @@ run
 [ "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" -gt "$prev" ] ||
 	{ echo "FAIL: pausa corrotta trattata come attiva"; exit 1; }
 [ -f "$TMP/pause" ] && { echo "FAIL: file di pausa illeggibile andava rimosso"; exit 1; }
+
+# ── regressione 13/09/2026 ─────────────────────────────────────────────────
+# Log pieno di letture fresche ma `--since` rotto: il watchdog le vedeva come zero e
+# riavviava ogni 6h una board sana.
+rm -f "$TMP/state/fails" "$TMP/state/notified" "$TMP/state/last_reboot"
+fresh
+before=$(calls | wc -l)
+run
+assert "letture fresche con --since rotto: nessuna azione" "$(calls | wc -l)" "$before"
+assert "letture fresche con --since rotto: nessun fallimento" "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" "0"
+
+# Il rovescio: [SENSOR] nel log c'e', ma di un'ora fa. Presenza non e' salute.
+stale
+run
+assert "lettura vecchia = bridge muto" "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" "1"
 
 # ── grace period ───────────────────────────────────────────────────────────
 : >"$TMP/sensors"

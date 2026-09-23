@@ -1,11 +1,15 @@
 #!/bin/bash
 # Backup e ripristino di ciò che vive SOLO sulla board, in vista di un aggiornamento
-# di sistema (App Lab → Settings → Update, o il flash in EDL mode che azzera tutto
-# tranne /home/arduino).
+# di sistema (App Lab → Settings → Update, o il flash in EDL mode: arduino-flasher-cli
+# azzera anche /home/arduino, a meno di passare --preserve-user).
 #
 #   ./board/backup-restore.sh list      # cosa verrebbe salvato, senza toccare niente
 #   ./board/backup-restore.sh backup    # scarica un .tgz in backups/
 #   ./board/backup-restore.sh restore <file.tgz>
+#
+# KEEP=N (default 14) quanti backup tenere. Per il cron notturno servono path
+# assoluti, il cron non ha la CWD del repo:
+#   30 3 * * * BACKUP_DIR=$HOME/idro-backups /path/to/repo/board/backup-restore.sh backup >>$HOME/idro-backup.log 2>&1
 #
 # Gira sul PC, non sulla board: è lui che si collega via ssh.
 #
@@ -91,6 +95,19 @@ cmd_backup() {
 	tar tzf "$out" | grep -cE 'influx-data' | xargs -I{} echo "  file InfluxDB: {}"
 	tar tzf "$out" | grep -E '^\./' | sed 's/^/  extra: /'
 	echo "  file config:   $(tar tzf "$out" | grep -c 'idroponica/config/')"
+
+	# Rotazione: si arriva qui solo a backup riuscito (set -e), quindi non si cancella
+	# mai il vecchio prima di avere il nuovo. ponytail: ls|tail, niente find -mtime —
+	# conta quanti backup hai, non quanti giorni fa (una board spenta una settimana
+	# non deve azzerarti l'archivio).
+	local keep="${KEEP:-14}"
+	# `|| true`: al primo backup la dir e' vuota, `ls` esce 2 e con `set -euo pipefail`
+	# abortirebbe lo script DOPO un backup riuscito (cron lo segnerebbe fallito).
+	ls -1t "$DEST"/idro-backup-*.tgz 2>/dev/null | tail -n "+$((keep + 1))" |
+		while read -r old_tgz; do
+			echo "  rimuovo (oltre gli ultimi $keep): $(basename "$old_tgz")"
+			rm -f "$old_tgz"
+		done || true
 }
 
 cmd_restore() {

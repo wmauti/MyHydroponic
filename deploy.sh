@@ -97,6 +97,18 @@ else
     echo "ATTENZIONE: mcu_healthy=false — MCU non risponde al bridge (sketch flash?)"
 fi
 
+# La retention del bucket e' 168h di default: se App Lab ricrea il container InfluxDB
+# lo storico torna a sparire ogni settimana, e in silenzio. Qui si controlla soltanto —
+# il fix sta in board/install-board-fixes.sh, che va rilanciato.
+ret=$($SSH "$BOARD" 'C=idroponica-dbstorage-influx-1
+T=$(docker inspect $C --format "{{range .Config.Env}}{{println .}}{{end}}" | sed -n "s/^INFLUXDB_ADMIN_TOKEN=//p")
+docker exec $C influx bucket list --org arduino --token "$T" 2>/dev/null | grep -w arduinostorage | cut -f3' 2>/dev/null || true)
+case "$ret" in
+  8760h*) echo "OK: retention InfluxDB $ret" ;;
+  "")     echo "ATTENZIONE: retention InfluxDB non leggibile" ;;
+  *)      echo "ATTENZIONE: retention InfluxDB e' $ret (default 168h = 7 giorni) — rilancia board/install-board-fixes.sh" ;;
+esac
+
 echo "→ pulizia board (immagini docker orfane, log batteria >5MB)"
 $SSH "$BOARD" "
   docker image prune -f >/dev/null 2>&1 || true

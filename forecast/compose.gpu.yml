@@ -1,0 +1,10 @@
+# Variante per host dove `deploy.resources.devices` non funziona ma `runtime: nvidia`
+# si' (template vecchio stile di CasaOS/ZimaOS, docker-compose v1). I due modi si
+# escludono: usa questo override SOLO se il compose base dice
+# "could not select device driver nvidia with capabilities: [[gpu]]".
+#
+#   docker compose -f compose.yml -f compose.gpu.yml run --rm forecast gpucheck
+services:
+  forecast:
+    runtime: nvidia
+    deploy: {}

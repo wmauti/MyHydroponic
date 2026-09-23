@@ -70,6 +70,37 @@ crontab -u arduino -l 2>/dev/null |
 	crontab -u arduino -
 truncate -s 0 "$APP/config/battery_read.log" 2>/dev/null || true
 
+echo "→ retention InfluxDB → 1 anno (il brick la lascia a 168h: lo storico spariva ogni settimana)"
+INFLUX=idroponica-dbstorage-influx-1
+RETENTION=8760h
+if docker inspect "$INFLUX" >/dev/null 2>&1; then
+	TOKEN=$(docker inspect "$INFLUX" --format '{{range .Config.Env}}{{println .}}{{end}}' |
+		sed -n 's/^INFLUXDB_ADMIN_TOKEN=//p')
+	# Per NOME e non per ID: dopo un flash EDL il bucket viene ricreato con un ID nuovo,
+	# e un ID cablato farebbe fallire il fix in silenzio proprio quando serve di più.
+	ROW=$(docker exec "$INFLUX" influx bucket list --org arduino --token "$TOKEN" 2>/dev/null |
+		awk '$2=="arduinostorage"{print $1, $3}')
+	if [ -z "$ROW" ]; then
+		echo "  ATTENZIONE: bucket arduinostorage non trovato — retention NON applicata"
+	elif [ "${ROW#* }" = "8760h0m0s" ] || [ "${ROW#* }" = "0s" ]; then
+		# 0s = infinita. Accorciarla a 1 anno sarebbe la stessa perdita silenziosa
+		# di dati che questo blocco esiste per impedire.
+		echo "  già a ${ROW#* }, lascio com'è"
+	else
+		# Non fatale: un fallimento qui non deve abortire l'installer (set -e) all'ultimo passo
+		# NB: `bucket update` NON accetta --org (a differenza di `bucket list`):
+		# il bucket e' gia' individuato dall'--id.
+		if docker exec "$INFLUX" influx bucket update --id "${ROW%% *}" \
+			--token "$TOKEN" --retention "$RETENTION" >/dev/null 2>&1; then
+			echo "  ${ROW#* } → $RETENTION"
+		else
+			echo "  ATTENZIONE: update della retention fallito — lo storico continua a scadere a ${ROW#* }"
+		fi
+	fi
+else
+	echo "  ATTENZIONE: container $INFLUX assente (app spenta?) — retention NON applicata"
+fi
+
 echo
 echo "Installato. Watchdog attivo, prossimo tick entro 5 minuti."
 grep -q '^TG_TOKEN=.\+' "$ENV_FILE" || echo "NOTA: $ENV_FILE non ha ancora il token: le notifiche Telegram restano spente."

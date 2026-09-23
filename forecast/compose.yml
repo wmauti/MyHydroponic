@@ -1,0 +1,42 @@
+# Servizio batch, non residente: carica il modello, calcola, esce. Su una GPU
+# condivisa con Ollama e' il comportamento giusto — tenere 2 GB di VRAM occupati
+# h24 per un'inferenza ogni 30 minuti li sottrarrebbe a chi la usa davvero.
+#
+#   docker compose run --rm forecast gpucheck        # la GPU si vede?
+#   docker compose run --rm forecast collect
+#   docker compose run --rm forecast compare --models persistence,naive,timesfm
+#   docker compose up -d collector                   # raccolta continua, senza GPU
+#
+# Se il tuo Ollama usa `runtime: nvidia` invece di `deploy:`, vedi compose.gpu.yml.
+services:
+  forecast:
+    build: .
+    image: idro-forecast
+    environment:
+      IDRO_BOARD: ${IDRO_BOARD:-http://100.83.148.42:7000}
+      IDRO_DEVICE: ${IDRO_DEVICE:-cuda}
+      # I pesi 3.0 stanno dietro accettazione della licenza su Hugging Face:
+      # senza token il primo download fallisce con 401.
+      HF_TOKEN: ${HF_TOKEN:-}
+      # Stesse variabili che usa l'immagine di Ollama per vedere la GPU.
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ./data:/data
+      - ./hf-cache:/cache/hf
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+  # Raccolta: nessuna GPU, e' un download ogni 30 minuti. Ha una scadenza vera —
+  # oltre ~14 giorni l'export a 1m non e' piu' richiedibile, quindi cio' che non
+  # si raccoglie adesso e' perso anche se InfluxDB lo conserva.
+  collector:
+    image: idro-forecast
+    build: .
+    environment:
+      IDRO_BOARD: ${IDRO_BOARD:-http://100.83.148.42:7000}
+    volumes: [./data:/data]
+    entrypoint: ["sh", "-c", "while true; do python run.py collect --days 1 || true; sleep 1800; done"]
+    restart: unless-stopped
