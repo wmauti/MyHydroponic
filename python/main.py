@@ -1013,6 +1013,44 @@ def on_fsm_history(days: str = "7"):
 ui.expose_api("GET", "/api/fsm",        on_fsm_history)
 ui.expose_api("GET", "/api/fsm/{days}", on_fsm_history)
 
+# Eventi da sovrapporre ai grafici pH/EC: inizio di dosaggi, rabbocchi vasca e
+# irrigazioni. Dal log FSM (istanti esatti) e dal dose_log (quale pompa, quanti
+# ml): niente query DB. Il ciclo di dosaggio finisce nel dose_log a fine MIXING,
+# quindi si associa al DOSING che lo precede entro questa finestra.
+_DOSE_MATCH_MS = 30 * 60_000
+
+def on_chart_events(days: str = "1"):
+    try:
+        d = max(1, min(int(days), fsm_log.RETENTION_DAYS))
+    except (TypeError, ValueError) as e:
+        return {"error": str(e)}
+    _ensure_fsm_backfill()
+    _ensure_dose_backfill()
+    now_ms = int(datetime.datetime.now(tz).timestamp() * 1000)
+    doses = list(reversed(dose_log.history(days=d, now_ms=now_ms)))   # cronologico
+    out, j = [], 0
+    for ev in fsm_log.history(days=d, now_ms=now_ms):
+        ts, st = ev["ts"], ev["state"]
+        if st == "IRRIGATING":
+            out.append({"ts": ts, "kind": "irrigation"})
+        elif st == "REFILLING":
+            out.append({"ts": ts, "kind": "refill", "min": ev["duration_min"]})
+        elif st == "DOSING":
+            # cicli precedenti a questo DOSING (1 min di tolleranza: quelli importati
+            # dal DB hanno il ts della lettura "before", un attimo prima della transizione)
+            while j < len(doses) and doses[j]["ts"] < ts - 60_000:
+                j += 1
+            m = doses[j] if j < len(doses) and doses[j]["ts"] - ts <= _DOSE_MATCH_MS else None
+            if m is not None:
+                j += 1
+            out.append({"ts": ts, "kind": "dose",
+                        "pump": m.get("pump") if m else None,
+                        "ml": m.get("ml") if m else None,
+                        "source": m.get("source") if m else None})
+    return out
+
+ui.expose_api("GET", "/api/chart_events/{days}", on_chart_events)
+
 # API registro ricariche liquidi (pH down / nutrienti)
 def on_refill(liquid_type: str):
     if liquid_type not in {"ph_down", "nutrients"}:
@@ -1950,7 +1988,8 @@ def enter_state(new_state: State):
     state = new_state
     state_start_ts = now_ts()
     print(f"[FSM] → {state.name}")
-    _payload = {"state": state.name, "duration_sec": _state_duration()}
+    # ts: la UI mette il marcatore dell'evento sui grafici Live nel punto giusto
+    _payload = {"state": state.name, "duration_sec": _state_duration(), "ts": ts_ms}
     if state == State.DOSING and _dose_label:
         _payload["detail"] = _dose_label   # pH | EC: l'utente vede cosa sta correggendo
     elif state == State.ERROR and _error_info["short"]:

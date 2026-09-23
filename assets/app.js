@@ -20,8 +20,10 @@ const SENSORS = {
     level: { resource: 'float_ok', wsEvent: 'float_ok',  label: 'Galleggiante',        unit: '',      color: '#ab47bc', fill: 'rgba(171,71,188,0.10)' },
 };
 
-const TOP_ROW_SENSORS    = ['temp', 'ec'];
-const BOTTOM_ROW_SENSORS = ['ph', 'phmv', 'levelcm', 'level'];
+// pH ed EC affiancati in alto; sotto la griglia a 2 colonne mette pH mV sotto
+// pH e la temperatura sotto EC (l'ordine qui è l'ordine di riempimento).
+const TOP_ROW_SENSORS    = ['ph', 'ec'];
+const BOTTOM_ROW_SENSORS = ['phmv', 'temp', 'levelcm', 'level'];
 const KPI_SENSORS        = ['temp', 'ec', 'ph', 'levelcm', 'level'];
 
 /* ---------- RANGE BANDS (chartjs-plugin-annotation) ---------- */
@@ -327,6 +329,7 @@ function chartContainerHTML(sensorKey, tabId, isDerived) {
         <div class="container${isDerived ? ' derived-container' : ''}">
             <div class="graph-header">
                 <span>${s.label}</span>
+                ${eventLegendHTML(sensorKey, tabId)}
             </div>
             <div class="chart-box"><canvas id="${cid}"></canvas></div>
             <div id="${cid}-nodata" class="nodata-container">
@@ -348,6 +351,8 @@ function initChartsForTab(tab, parentEl) {
             data: newChartData(s.color, s.fill),
             unit: s.unit,
             sensorKey: key,
+            // marcatori eventi solo su pH/EC e solo nei tab dove hanno senso
+            events: (EVENT_TABS[tab.id] && (key === 'ph' || key === 'ec')) ? [] : null,
         };
     });
 }
@@ -756,9 +761,12 @@ async function loadHistoricalTab(tabCfg) {
 
     try {
         const sensorKeys = [...TOP_ROW_SENSORS, ...BOTTOM_ROW_SENSORS];
-        const results = await Promise.all(
-            sensorKeys.map(k => listSamples(SENSORS[k].resource, tabCfg.start, tabCfg.aggr))
-        );
+        const evCfg = EVENT_TABS[tabCfg.id];
+        const [events, ...results] = await Promise.all([
+            evCfg ? fetchChartEvents(evCfg.days) : Promise.resolve(null),
+            ...sensorKeys.map(k => listSamples(SENSORS[k].resource, tabCfg.start, tabCfg.aggr)),
+        ]);
+        if (evCfg) setChartEvents(tabCfg.id, events);
         sensorKeys.forEach((key, i) => {
             renderChartData(charts[tabCfg.id][key], results[i], tabCfg.maxPts, tabCfg.showMin, tabCfg.showSec);
         });
@@ -905,6 +913,7 @@ function initSocketIO() {
             statusEl.title = msg.detail_full || '';
         }
         syncFsmErrorAlert(msg.state, msg.detail_full || msg.detail);
+        addLiveEvent(msg);
         // Avvia timer dal punto zero (transizione appena avvenuta)
         initStateTimer(msg.state, msg.duration_sec ?? null, 0);
 
@@ -1187,7 +1196,9 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
     if (!isLive) {
         obj.data.labels = [];
         obj.data.datasets[0].data = [];
+        obj.ts = [];
     }
+    obj.ts = obj.ts || [];   // epoch-ms di ogni punto, parallelo a labels: serve ai marcatori eventi
 
     for (const message of messages) {
         if (message.ts === undefined) continue;
@@ -1204,12 +1215,15 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
 
         obj.data.labels.push(dateStr);
         obj.data.datasets[0].data.push(message.value);
+        obj.ts.push(date.getTime());   // ISO sulla board, int ms in SIM: Date li normalizza
 
         if (obj.data.labels.length > maxPoints) {
             obj.data.labels.shift();
             obj.data.datasets[0].data.shift();
+            obj.ts.shift();
         }
     }
+    applyEventMarkers(obj);
 
     const hasData = obj.data.labels.length > 0;
 
@@ -1244,6 +1258,122 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
             obj._pendingUpdate = true;
         }
     }
+}
+
+/* ---------- MARCATORI EVENTI su pH/EC ----------
+   Linee verticali per dosaggi, rabbocchi vasca e irrigazioni, per vedere cosa ha
+   mosso il valore. Tipo distinto anche dal tratteggio, non solo dal colore
+   (PRODUCT.md principio 4); il dettaglio compare passando il mouse sulla linea. */
+const EVENT_STYLE = {
+    dose_ph:    { color: '#e07b39', dash: [],     label: 'pH down' },
+    dose_ec:    { color: '#4caf7d', dash: [],     label: 'Nutrienti' },
+    dose:       { color: '#e07b39', dash: [],     label: 'Dosaggio' },
+    refill:     { color: STATE_COLORS.REFILLING,  dash: [6, 4], label: 'Rabbocco vasca' },
+    irrigation: { color: STATE_COLORS.IRRIGATING, dash: [2, 3], label: 'Irrigazione' },
+};
+// Tab con marcatori → giorni di eventi da chiedere. Le irrigazioni sono 13 al
+// giorno: oltre il singolo giorno coprirebbero il grafico, restano fuori.
+const EVENT_TABS = {
+    live: { days: 0,  irrigation: true },
+    '1h': { days: 1,  irrigation: true },
+    '1d': { days: 1,  irrigation: true },
+    '7d': { days: 7,  irrigation: false },
+    '14d':{ days: 14, irrigation: false },
+};
+
+function toMarker(e) {
+    if (e.kind === 'dose') {
+        const kind = e.pump === 'ph_down' ? 'dose_ph' : e.pump === 'nutrients' ? 'dose_ec' : 'dose';
+        const label = EVENT_STYLE[kind].label + (e.ml != null ? ` · ${e.ml} ml` : '')
+                    + (e.source === 'manual' ? ' · manuale' : '');
+        return { ts: e.ts, kind, label, chart: kind === 'dose_ph' ? 'ph' : kind === 'dose_ec' ? 'ec' : 'both' };
+    }
+    const label = EVENT_STYLE[e.kind].label + (e.min != null ? ` · ${e.min} min` : '');
+    return { ts: e.ts, kind: e.kind, label, chart: 'both' };
+}
+
+function setChartEvents(tabId, events) {
+    const cfg = EVENT_TABS[tabId], tab = charts[tabId];
+    if (!cfg || !tab) return;
+    tab.ph.events = [];
+    tab.ec.events = [];
+    for (const e of events || []) {
+        if (e.kind === 'irrigation' && !cfg.irrigation) continue;
+        const m = toMarker(e);
+        if (m.chart !== 'ec') tab.ph.events.push(m);
+        if (m.chart !== 'ph') tab.ec.events.push(m);
+    }
+}
+
+async function fetchChartEvents(days) {
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/chart_events/${days}`);
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        return Array.isArray(data) ? data : [];
+    } catch (_) {
+        return [];   // senza eventi i grafici restano comunque utilizzabili
+    }
+}
+
+// Live: gli eventi arrivano con state_changed e scorrono via insieme ai punti
+function addLiveEvent(msg) {
+    const tab = charts.live;
+    if (!tab || !tab.ph.events) return;
+    const pump = msg.detail === 'pH' ? 'ph_down' : msg.detail === 'EC' ? 'nutrients' : null;
+    const kind = { DOSING: 'dose', REFILLING: 'refill', IRRIGATING: 'irrigation' }[msg.state];
+    if (!kind) return;
+    const m = toMarker({ ts: msg.ts || Date.now(), kind, pump });
+    for (const k of ['ph', 'ec']) {
+        if (m.chart !== 'both' && m.chart !== k) continue;
+        tab[k].events.push(m);
+        if (tab[k].events.length > 30) tab[k].events.shift();
+    }
+}
+
+function nearestIndex(arr, t) {
+    let lo = 0, hi = arr.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid] < t) lo = mid + 1; else hi = mid;
+    }
+    return (lo > 0 && t - arr[lo - 1] < arr[lo] - t) ? lo - 1 : lo;
+}
+
+/* Gli assi x sono a categorie (etichette testuali): ogni evento va sul punto
+   più vicino nel tempo. Eventi fuori dalla finestra mostrata non si disegnano. */
+function applyEventMarkers(obj) {
+    if (!obj.events) return;
+    const ts = obj.ts || [], ann = {}, byIdx = {};
+    if (ts.length) {
+        const first = ts[0], last = ts[ts.length - 1];
+        const half = ts.length > 1 ? (last - first) / (ts.length - 1) / 2 : 0;
+        obj.events.forEach((ev, i) => {
+            if (ev.ts < first - half || ev.ts > last + half) return;
+            const idx = nearestIndex(ts, ev.ts), st = EVENT_STYLE[ev.kind];
+            ann[`ev${i}`] = { type: 'line', xMin: idx, xMax: idx,
+                              borderColor: st.color, borderWidth: 2, borderDash: st.dash };
+            (byIdx[idx] = byIdx[idx] || []).push(ev.label);
+        });
+    }
+    // Dettaglio nel tooltip del punto (footer): una linea di 2px è difficile da
+    // centrare col mouse, il tooltip "index" del grafico invece si prende ovunque.
+    obj._eventsByIdx = byIdx;
+    obj._markers = ann;
+    const a = obj.chart && obj.chart.options.plugins.annotation;
+    if (a) {
+        for (const k of Object.keys(a.annotations)) if (k.startsWith('ev')) delete a.annotations[k];
+        Object.assign(a.annotations, ann);
+    }
+}
+
+function eventLegendHTML(sensorKey, tabId) {
+    const cfg = EVENT_TABS[tabId];
+    if (!cfg || (sensorKey !== 'ph' && sensorKey !== 'ec')) return '';
+    const items = [[sensorKey === 'ph' ? 'dose_ph' : 'dose_ec', '───'], ['refill', '- - -']];
+    if (cfg.irrigation) items.push(['irrigation', '·····']);
+    return `<span class="chart-legend">${items.map(([k, glyph]) =>
+        `<span class="chart-legend-item"><span style="color:${EVENT_STYLE[k].color}">${glyph}</span> ${EVENT_STYLE[k].label}</span>`).join('')}</span>`;
 }
 
 /* Soglie dal server → allarmi KPI, bande dei grafici, esito dosaggi. Prima le
@@ -1290,6 +1420,7 @@ function newChart(ctx, obj, sensorKey) {
                 callbacks: {
                     title: () => '',
                     label: (context) => `${context.label}: ${context.parsed.y.toFixed(2)} ${obj.unit || ''}`,
+                    footer: (items) => (obj._eventsByIdx && items.length && obj._eventsByIdx[items[0].dataIndex]) || [],
                 },
             },
         },
@@ -1307,6 +1438,7 @@ function newChart(ctx, obj, sensorKey) {
                     backgroundColor: band.color,
                     borderWidth: 0,
                 },
+                ...(obj._markers || {}),   // marcatori eventi (solo pH/EC)
             },
         };
     }

@@ -235,6 +235,7 @@ Tutte le rotte esposte da `python/main.py` via `ui.expose_api(...)`. Tenere ques
 | Metodo | Path | Descrizione |
 |---|---|---|
 | GET | `/api/fsm` `/{days?}` | Storico transizioni FSM (event-log in memoria) |
+| GET | `/api/chart_events/{days}` | Eventi per i marcatori sui grafici pH/EC: dosaggi (pompa, ml, sorgente), rabbocchi, irrigazioni (max 30 gg) |
 | GET | `/api/dosaggio` `/{days?}` | Storico dosaggi con pH/EC before/after |
 | GET | `/api/refills` `/{days?}` | Storico ricariche bottiglie (event-log) |
 | POST | `/api/refill/{liquid_type}` | Ricarica rapida: riporta la bottiglia al volume pieno (composizione invariata) + logga evento. Per cambiare anche la composizione usare `/api/liquids/refill/{bottle_id}` |
