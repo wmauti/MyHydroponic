@@ -23,7 +23,6 @@ import datetime
 import json
 import os
 import threading
-import time
 
 # ============================================================================
 # Costanti & default
@@ -277,6 +276,14 @@ ALLOWED_BOTTLE_FIELDS = {
 }
 
 
+# Non possono diventare None: il resto del codice ci fa float() sopra.
+_NOT_NULL = {"pump_flow_ml_min", "bottle_volume_ml", "current_level_ml"}
+
+# Un rabbocco cambia composizione e metadati, non pompa/portata/livello (il
+# livello lo fissa record_refill stesso). Il frontend manda l'intera card.
+_REFILL_FIELDS = ALLOWED_BOTTLE_FIELDS - {"pump_name", "pump_flow_ml_min", "current_level_ml"}
+
+
 def update_bottle(bottle_id, fields):
     """Aggiorna i campi configurabili di una bottiglia. Whitelist: solo campi noti.
     Ritorna lo stato post-update o None se bottle_id sconosciuto."""
@@ -292,9 +299,17 @@ def update_bottle(bottle_id, fields):
                      "scoop_grams", "density_g_ml", "water_added_ml",
                      "current_level_ml", "pump_flow_ml_min"}:
                 try:
-                    b[k] = float(v) if v not in (None, "", "null") else None
+                    val = float(v) if v not in (None, "", "null") else None
                 except (TypeError, ValueError):
                     continue
+                # Campo svuotato in UI → None: su questi tre ogni ciclo di
+                # dosaggio andava poi in eccezione su float(None). Portata o
+                # volume ≤ 0 rompono le divisioni a valle.
+                if k in _NOT_NULL and val is None:
+                    continue
+                if k in ("pump_flow_ml_min", "bottle_volume_ml") and val <= 0:
+                    continue
+                b[k] = val
             else:
                 b[k] = v
         # Clamp livello
@@ -341,14 +356,19 @@ def record_refill(bottle_id, fields=None):
         # Aggiorna composizione se fornita
         if fields:
             for k, v in fields.items():
-                if k not in ALLOWED_BOTTLE_FIELDS:
+                # Prima qui passavano anche pompa/portata/livello: il frontend
+                # manda tutta la card e pump_flow_ml_min vuoto diventava None.
+                if k not in _REFILL_FIELDS:
                     continue
                 if k in {"bottle_volume_ml", "pure_amount", "scoop_volume_ml",
                          "scoop_grams", "density_g_ml", "water_added_ml"}:
                     try:
-                        b[k] = float(v) if v not in (None, "", "null") else None
+                        val = float(v) if v not in (None, "", "null") else None
                     except (TypeError, ValueError):
                         continue
+                    if k == "bottle_volume_ml" and (val is None or val <= 0):
+                        continue
+                    b[k] = val
                 else:
                     b[k] = v
         # Riempi al volume bottiglia
@@ -395,8 +415,14 @@ def register_dose(pump_name, duration_sec, source="auto"):
             level_before = float(b.get("current_level_ml", 0))
             new_level = max(0.0, level_before - ml_dispensed)
             b["current_level_ml"] = new_level
-            _save_unlocked()
             ml_effective = level_before - new_level
+            # La dose è già avvenuta: un config/ non scrivibile non deve far
+            # saltare log DB, cap orario PID e notifica UI (prima l'eccezione
+            # usciva da qui e il chiamante perdeva tutto il resto).
+            try:
+                _save_unlocked()
+            except OSError as e:
+                print(f"[LIQUIDS] persist livello fallito: {e}")
         ts_ms = int(datetime.datetime.now().timestamp() * 1000)
         # Log consumo cumulativo per bottiglia (anche se test, per audit)
         if _db is not None:
@@ -436,7 +462,7 @@ def record_pump_calibration(pump_name, duration_sec, measured_ml):
             ml  = float(measured_ml)
         except (TypeError, ValueError):
             return None
-        if dur <= 0 or ml < 0:
+        if dur <= 0 or ml <= 0:   # 0 ml → portata 0 → dosi "gratis" ma pompa accesa
             return None
         ml_min = ml * 60.0 / dur
         ts_ms = int(datetime.datetime.now().timestamp() * 1000)

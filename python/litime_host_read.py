@@ -8,7 +8,10 @@ Si collega alla batteria, legge un frame, scrive config/battery_state.json, esce
 Va lanciato da cron, come utente `arduino`. Trova da solo il `bleak` nel venv
 dell'app (vedi requirements.txt), quindi la riga crontab (`crontab -e`) è banale:
 
-  * * * * * /usr/bin/python3 /home/arduino/ArduinoApps/idroponica/python/litime_host_read.py >> /home/arduino/ArduinoApps/idroponica/config/battery_read.log 2>&1
+  */5 * * * * /usr/bin/python3 /home/arduino/ArduinoApps/idroponica/python/litime_host_read.py >> /home/arduino/ArduinoApps/idroponica/config/battery_read.log 2>&1
+
+(ogni 5 minuti: è la cadenza che board/install-board-fixes.sh imposta, e su cui
+la UI tara la soglia "offline")
 
 In caso di lettura fallita NON tocca il file: l'ultimo dato buono resta e l'app
 lo marca "offline" quando invecchia. Niente sudo, niente daemon, niente PYTHONPATH.

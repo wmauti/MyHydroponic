@@ -60,6 +60,11 @@ DEFAULT_CONFIG = {
         "voltage_zero": 0.0,   # V letti a 0 mS/cm
         "voltage_ref": 2.5,    # V letti a ec_ref_ms
         "ec_ref_ms": 1.5,      # mS/cm corrispondenti a voltage_ref
+        # Compensazione termica: EC25 = EC_letta / (1 + temp_coeff*(T-25)).
+        # ~0.02/°C è il valore standard per soluzioni nutritive. Metterlo a 0
+        # disattiva la compensazione (comportamento storico, pre 12/09/2026).
+        # Va tarato sul posto: è una proprietà della soluzione, non del sensore.
+        "temp_coeff": 0.020,
     },
     # Batteria LiTime via BLE (lato MPU/Linux; vedi litime_battery.py).
     # ble_name è specifico del singolo BMS — tararlo sul nome avvistato in scan.

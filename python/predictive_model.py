@@ -16,11 +16,11 @@ Algoritmi (deliberatamente semplici, spiegabili, senza ML pesante):
 
 3. **Detection anomalia (z-score)**
    z = (consumo_oggi − μ_7d) / σ_7d.
-   Se |z| > 2.5 → flag "consumo anomalo" (perdite, sensore guasto…).
+   Se z > 2.5 → flag "consumo anomalo" (perdite, sovradosaggio…).
 
 4. **Efficacia dose**
-   ΔpH (o ΔEC) medio per ml dosato, calcolato dalle coppie
-   (dosing_*_before, dosing_*_after) negli ultimi N giorni. Restituisce
+   ΔpH (o ΔEC) medio per ml dosato, dai cicli di dose_log (pompa + ml per
+   ciclo) negli ultimi N giorni. Restituisce
    il coefficiente correttivo `k_ph_per_ml` / `k_ec_per_ml` empirico,
    utile a calibrare il guadagno del PID (sezione J Step 2 del doc).
 
@@ -28,7 +28,7 @@ Algoritmi (deliberatamente semplici, spiegabili, senza ML pesante):
    ml_per_L_acqua = dispense_totali / L_irrigati
    Usa la measure `tank_irrigated_L` (introdotta in Fase 2).
 
-Non scriviamo nulla nel DB qui — sola lettura. Il caching opzionale
+Non scriviamo nulla nel DB qui — sola lettura (l'efficacia legge dose_log). Il caching opzionale
 `consumption_forecast_cache` può essere fatto a livello chiamante.
 """
 
@@ -37,10 +37,16 @@ from __future__ import annotations
 import datetime
 import math
 import statistics
+import time
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+import dose_log
 
 # Riferimento al TimeSeriesStore (iniettato da main.py)
 _db = None
+# Timezone per "oggi" (sovrascritta da main.py con quella del config)
+tz = ZoneInfo("Europe/Rome")
 
 
 def init(db) -> None:
@@ -218,6 +224,11 @@ def estimate_autonomy(bottle_id: str, current_level_ml: float,
     daily = [ml for _, ml in rows]
     if not daily:
         return None
+    # I giorni senza dosaggi non hanno bucket: sono consumo zero, non dati
+    # mancanti. Stessa correzione già fatta in liquids_manager.estimate_autonomy_days
+    # — senza, una settimana con un solo giorno di correzioni dava autonomia
+    # pessimista e le due stime in UI non coincidevano.
+    daily += [0.0] * (days_window - len(daily))
     avg = sum(daily) / len(daily)
     if avg <= 0:
         return None
@@ -244,30 +255,59 @@ def estimate_autonomy(bottle_id: str, current_level_ml: float,
     }
 
 
+def _daily_by_local_date(measure: str, days: int) -> dict:
+    """{data locale: somma} per gli ultimi `days` giorni, da bucket ORARI.
+
+    I bucket da 1 giorno non dicono quale sia "oggi": InfluxDB li allinea alla
+    mezzanotte UTC e li data a fine finestra, il mock SIM a metà. Da bucket
+    orari (ts - 30 min cade dentro l'ora in entrambi i casi) si sbaglia al
+    massimo di mezz'ora, e i giorni senza dosaggi risultano zero, non assenti."""
+    if _db is None:
+        return {}
+    try:
+        rows = _db.read_samples(measure=measure, start_from=f"-{int(days)}d",
+                                aggr_window="1h", aggr_func="sum",
+                                limit=int(days) * 24 + 30) or []
+    except Exception as e:  # noqa: BLE001
+        print(f"[FORECAST] read {measure} fail: {e}")
+        return {}
+    out = {}
+    for s in rows:
+        if len(s) < 3 or s[2] is None or (isinstance(s[2], float) and math.isnan(s[2])):
+            continue
+        ts_ms = _ts_to_ms(s[1])
+        if ts_ms is None or s[2] < 0:
+            continue
+        d = datetime.datetime.fromtimestamp((ts_ms - 1_800_000) / 1000, tz).date()
+        out[d] = out.get(d, 0.0) + float(s[2])
+    return out
+
+
 def detect_anomaly(bottle_id: str, days_window: int = 7,
                    z_threshold: float = 2.5) -> dict:
     """Detection consumo anomalo (z-score).
 
-    Confronta il consumo dell'ultimo giorno con μ ± σ sulla finestra
-    precedente (escluso il giorno corrente per evitare data leak).
+    Confronta il consumo di OGGI (data locale) con μ ± σ dei `days_window`
+    giorni precedenti, giorni senza dosaggi inclusi come zero. Prima "oggi" era
+    l'ultimo giorno CON dosaggi, anche di giorni fa: un'anomalia vecchia
+    restava segnalata finché non si dosava di nuovo.
     """
     days_window = max(3, int(days_window))
-    # Leggiamo days_window+1 giorni: l'ultimo è "oggi", i precedenti la baseline
-    rows = _read_daily_sum(f"dispense_ml_{bottle_id}", days_window + 1)
-    if len(rows) < 4:
+    by_day = _daily_by_local_date(f"dispense_ml_{bottle_id}", days_window + 1)
+    today = datetime.datetime.now(tz).date()
+    today_ml = by_day.get(today, 0.0)
+    baseline = [by_day.get(today - datetime.timedelta(days=i), 0.0)
+                for i in range(1, days_window + 1)]
+    active_days = sum(1 for v in baseline if v > 0)
+    if active_days < 3:
         return {
             "bottle_id": bottle_id,
             "anomaly": False,
             "reason": "dati insufficienti",
-            "samples": len(rows),
+            "samples": active_days,
         }
-    today_ml = rows[-1][1]
-    baseline = [ml for _, ml in rows[:-1]]
-    if not baseline:
-        return {"bottle_id": bottle_id, "anomaly": False,
-                "reason": "baseline vuota"}
     mu = sum(baseline) / len(baseline)
-    sigma = statistics.pstdev(baseline) if len(baseline) > 1 else 0.0
+    sigma = statistics.pstdev(baseline)
     if sigma == 0:
         return {
             "bottle_id": bottle_id,
@@ -279,7 +319,10 @@ def detect_anomaly(bottle_id: str, days_window: int = 7,
             "reason": "σ baseline = 0",
         }
     z = (today_ml - mu) / sigma
-    anomaly = abs(z) > float(z_threshold)
+    # Solo verso l'alto: oggi è un giorno PARZIALE, al mattino sarebbe sempre
+    # "anomalo basso". Consumo alto (perdita, sovradosaggio) è anche l'unico
+    # che serve segnalare.
+    anomaly = z > float(z_threshold)
     return {
         "bottle_id": bottle_id,
         "anomaly": anomaly,
@@ -289,7 +332,7 @@ def detect_anomaly(bottle_id: str, days_window: int = 7,
         "z_score": round(z, 2),
         "z_threshold": float(z_threshold),
         "direction": "high" if z > 0 else "low",
-        "samples": len(rows),
+        "samples": active_days,
     }
 
 
@@ -323,130 +366,72 @@ def consumption_per_liter_irrigated(bottle_id: str, days: int = 30) -> dict:
 # Efficacia dose (sezione I → /api/liquids/efficacy)
 # ============================================================================
 
-def _pair_before_after(measure_before: str, measure_after: str,
-                       days: int, aggr_min: int = 2) -> list:
-    """Accoppia coppie (before, after) per la stessa serie di dosaggi.
-
-    Riproduce la logica di pairing di `on_dosaggio` (sezione I).
-    Ritorna [(ts_before, val_before, val_after), ...]."""
-    if _db is None:
-        return []
-    days = max(1, min(int(days), 365))
-    start = f"-{days}d"
-    aggr  = f"{aggr_min}m"
-    lim = days * 1440 // max(1, aggr_min) + 20
-    try:
-        rows_b = _db.read_samples(measure=measure_before, start_from=start,
-                                  aggr_window=aggr, aggr_func="mean",
-                                  limit=lim) or []
-        rows_a = _db.read_samples(measure=measure_after, start_from=start,
-                                  aggr_window=aggr, aggr_func="mean",
-                                  limit=lim) or []
-    except Exception as e:  # noqa: BLE001
-        print(f"[FORECAST] pair before/after fail: {e}")
-        return []
-    after_map = {s[1]: s[2] for s in rows_a
-                 if s[2] is not None and not (isinstance(s[2], float)
-                                              and math.isnan(s[2]))}
-    after_ts = sorted(after_map.keys())
-    pairs = []
-    # Two-pointer O(n) come in _build_dosaggio: entrambe le serie sono in
-    # ordine cronologico, l'indice sugli after avanza solo in avanti (prima
-    # si riscandiva l'intera lista per ogni before: O(n²)).
-    a_idx = 0
-    n_after = len(after_ts)
-    for s in sorted(rows_b, key=lambda r: r[1]):
-        bts, bval = s[1], s[2]
-        if bval is None or (isinstance(bval, float) and math.isnan(bval)):
-            continue
-        while a_idx < n_after and after_ts[a_idx] <= bts:
-            a_idx += 1
-        if a_idx >= n_after:
-            break
-        nxt = after_ts[a_idx]
-        # Stesso tetto di _build_dosaggio: in un ciclo reale l'after arriva
-        # ~DOSING+MIXING dopo il before (minuti). Un gap maggiore = tentativo
-        # bloccato (after NaN scartato): salta il before SENZA consumare
-        # l'after, che appartiene a un ciclo successivo. Senza tetto, i
-        # tentativi a bottiglia vuota inquinavano k_per_ml con cicli fantasma.
-        b_ms = _ts_to_ms(bts)
-        a_ms = _ts_to_ms(nxt)
-        if b_ms is None or a_ms is None or (a_ms - b_ms) > 30 * 60_000:
-            continue
-        a_idx += 1
-        pairs.append((bts, float(bval), float(after_map[nxt])))
-    return pairs
-
-
 def dose_efficacy(bottle_id: str, days: int = 30) -> dict:
     """ΔpH (o ΔEC) per ml dosato — coefficiente correttivo empirico.
 
-    Args:
-        bottle_id: "ph_down" o "nutrients".
-        days: finestra giorni.
+    Sorgente: dose_log, che per ogni ciclo completato registra pompa e ml.
+    Prima si accoppiavano le serie before/after del DB — dove un ciclo EC e uno
+    pH sono indistinguibili, quindi l'efficacia del pH down mescolava i cicli
+    dei nutrienti — e i ml per ciclo erano stimati come media giornaliera /
+    cicli al giorno. Ora: solo i cicli di QUESTA pompa, ognuno con i suoi ml.
+    I cicli registrati prima di questa modifica non hanno la pompa e vengono
+    esclusi (contati in `samples_unattributed`).
 
     Returns:
         {
-          "bottle_id": ...,
-          "samples": N,
+          "bottle_id": ..., "window_days": N,
+          "samples": cicli usati,
+          "samples_unattributed": cicli senza pompa/ml (storico vecchio),
           "delta_avg": media ΔpH/ΔEC per ciclo,
-          "ml_avg": ml medi dispensati per ciclo,
-          "k_per_ml": coefficiente sensore/ml (es. ΔpH per ml),
+          "ml_avg": ml medi per ciclo,
+          "k_per_ml": effetto medio per ml, positivo se la dose funziona,
           "k_per_ml_sigma": deviazione std,
-          "cycles": [{"ts": ..., "delta": ..., "ml": ..., "k": ...}, ...]
+          "cycles": [{"ts", "before", "after", "delta", "ml", "k_per_ml"}, ...]
         }
     """
     if bottle_id == "ph_down":
-        measure_b, measure_a = "dosing_ph_before", "dosing_ph_after"
-        sign = -1.0   # pH down → ΔpH atteso negativo. Convertiamo a positivo per k.
+        b_key, a_key = "ph_before", "ph_after"
+        sign = -1.0   # pH down → ΔpH atteso negativo: k positivo se efficace
     elif bottle_id == "nutrients":
-        measure_b, measure_a = "dosing_ec_before", "dosing_ec_after"
+        b_key, a_key = "ec_before", "ec_after"
         sign = +1.0   # EC sale dopo nutrienti → ΔEC positivo
     else:
         return {"bottle_id": bottle_id, "error": "bottiglia non supportata"}
 
-    pairs = _pair_before_after(measure_b, measure_a, days)
-    disp_rows = _read_daily_sum(f"dispense_ml_{bottle_id}", days)
-    # NB: per associare ml ↔ ciclo si userebbe l'evento per-dose; in mancanza
-    # di pairing esatto stimiamo ml/ciclo come media giornaliera ml / cicli/gg.
-    # Approssimazione conservativa (sezione K roadmap → coefficienti).
-    cycles_per_day_avg = max(1.0, len(pairs) / max(1, days))
-    daily_avg_ml = (sum(ml for _, ml in disp_rows) / max(1, len(disp_rows))
-                    if disp_rows else 0.0)
-    ml_per_cycle_avg = daily_avg_ml / cycles_per_day_avg if cycles_per_day_avg > 0 else 0.0
+    days = max(1, min(int(days), 365))
+    now_ms = int(time.time() * 1000)
+    rows = dose_log.history(days=days, now_ms=now_ms)   # più recenti per primi
+    unattributed = sum(1 for r in rows if r.get("pump") is None)
 
     cycles = []
     ks = []
-    for ts, vb, va in pairs:
+    for r in reversed(rows):
+        if r.get("pump") != bottle_id:
+            continue
+        vb, va, ml = r.get(b_key), r.get(a_key), r.get("ml")
+        if vb is None or va is None or not ml or ml <= 0:
+            continue
         delta = va - vb
-        # Per pH down ΔpH è negativo (pH scende). Per nutrienti positivo.
-        signed = delta * sign  # sempre positivo se la dose è "efficace"
-        if ml_per_cycle_avg > 0:
-            k = signed / ml_per_cycle_avg
-        else:
-            k = None
+        k = delta * sign / ml
         cycles.append({
-            "ts": ts,
+            "ts": r["ts"],
             "before": round(vb, 3),
             "after": round(va, 3),
             "delta": round(delta, 3),
-            "ml_est": round(ml_per_cycle_avg, 3),
-            "k_per_ml": round(k, 5) if k is not None else None,
+            "ml": round(ml, 3),
+            "k_per_ml": round(k, 5),
         })
-        if k is not None and abs(k) < 5:  # filtro outlier crudo
+        if abs(k) < 5:  # filtro outlier crudo (sensore impazzito, ml ~0)
             ks.append(k)
-
-    delta_avg = (sum(c["delta"] for c in cycles) / len(cycles)) if cycles else None
-    k_avg = (sum(ks) / len(ks)) if ks else None
-    k_sigma = statistics.pstdev(ks) if len(ks) > 1 else 0.0
 
     return {
         "bottle_id": bottle_id,
         "window_days": days,
         "samples": len(cycles),
-        "delta_avg": round(delta_avg, 4) if delta_avg is not None else None,
-        "ml_avg": round(ml_per_cycle_avg, 3),
-        "k_per_ml": round(k_avg, 5) if k_avg is not None else None,
-        "k_per_ml_sigma": round(k_sigma, 5),
+        "samples_unattributed": unattributed,
+        "delta_avg": round(statistics.fmean(c["delta"] for c in cycles), 4) if cycles else None,
+        "ml_avg": round(statistics.fmean(c["ml"] for c in cycles), 3) if cycles else None,
+        "k_per_ml": round(statistics.fmean(ks), 5) if ks else None,
+        "k_per_ml_sigma": round(statistics.pstdev(ks), 5) if len(ks) > 1 else 0.0,
         "cycles": cycles[-50:],  # ultime 50 per non sforare payload
     }

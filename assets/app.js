@@ -253,15 +253,18 @@ function switchTab(tab) {
     // Stop dose refresh when leaving dosaggi tab
     stopDoseRefresh();
 
-    if (tab.isLive) {
-        // Flush dei ridisegni rimandati mentre il tab Live era nascosto
-        Object.values(charts['live'] || {}).forEach(o => {
-            if (o.chart && o._pendingUpdate) {
-                o.chart.update();
-                o._pendingUpdate = false;
-            }
-        });
-    }
+    // Chart.js rilegge la taglia del contenitore solo su resize(): update()
+    // no. Un tab nascosto durante una rotazione restava alla taglia vecchia
+    // (canvas stirato e sfocato). resize() qui vale per Live e per gli
+    // storici; il flush dei ridisegni rimandati segue subito dopo.
+    Object.values(charts[tab.id] || {}).forEach(o => {
+        if (!o.chart) return;
+        o.chart.resize();
+        if (o._pendingUpdate) {
+            o.chart.update();
+            o._pendingUpdate = false;
+        }
+    });
 
     if (!tab.isLive && !tab.isDosaggi && !tab.isSettings) {
         loadHistoricalTab(tab);
@@ -316,7 +319,7 @@ function chartContainerHTML(sensorKey, tabId, isDerived) {
             <div class="graph-header">
                 <span>${s.label}</span>
             </div>
-            <canvas id="${cid}"></canvas>
+            <div class="chart-box"><canvas id="${cid}"></canvas></div>
             <div id="${cid}-nodata" class="nodata-container">
                 <img src="./img/nodata.svg" class="nodata-img">
                 <span class="no-data">No data</span>
@@ -605,6 +608,7 @@ async function loadDosaggiTab() {
         ecAfter:  r.ec_after,
         deltaEc:  r.delta_ec,
         source:   r.source,
+        pump:     r.pump,
     }));
     // Preserva la pagina corrente durante l'auto-refresh (ogni 60s): prima veniva
     // forzata a 0, riportando l'utente in cima ad ogni aggiornamento. Clamp al
@@ -621,38 +625,16 @@ async function loadDosaggiTab() {
     updateDosaggiKPI();
 }
 
-function buildDosingCycles(phB, phA, ecB, ecA) {
-    if (!phB || !phA || phB.length === 0) return [];
-    const cycles = [];
-    let aIdx = 0;
-    for (let i = 0; i < phB.length; i++) {
-        const beforeTs = phB[i].ts;
-        // Pair by timestamp: find first 'after' sample with ts > beforeTs.
-        // Index-based pairing breaks when aborted cycles drop NaN entries from phA.
-        while (aIdx < phA.length && phA[aIdx].ts <= beforeTs) aIdx++;
-        if (aIdx >= phA.length) break;
-        const phBefore = phB[i].value;
-        const phAfter  = phA[aIdx].value;
-        // ecB/ecA are written at the same ts as phB/phA respectively, so use same indices.
-        const ecBefore = (ecB && ecB[i])    ? ecB[i].value    : null;
-        const ecAfter  = (ecA && ecA[aIdx]) ? ecA[aIdx].value : null;
-        if (phBefore === 0 && phAfter === 0) { aIdx++; continue; }
-        cycles.push({
-            ts: beforeTs,
-            phBefore, phAfter,
-            ecBefore, ecAfter,
-            deltaPh: phAfter - phBefore,
-            deltaEc: (ecBefore !== null && ecAfter !== null) ? ecAfter - ecBefore : null,
-        });
-        aIdx++;
-    }
-    return cycles.reverse(); // newest first
-}
-
 function getDosingResult(cycle) {
-    const ph = cycle.phAfter;
-    if (ph >= 5.5 && ph <= 6.5) return { text: 'Target', cls: 'badge-ok' };
-    if (ph > 6.5) return { text: 'Eccesso', cls: 'badge-warn' };
+    // Esito sul parametro che il ciclo ha corretto, contro le soglie configurate
+    // (prima: sempre pH, sempre 5.5-6.5 cablati). I cicli registrati prima che il
+    // log salvasse la pompa si giudicano sul pH come prima.
+    const isEc = cycle.pump === 'nutrients';
+    const v = isEc ? cycle.ecAfter : cycle.phAfter;
+    const r = isEc ? KPI_ALERTS.ec : KPI_ALERTS.ph;
+    if (v == null) return { text: '--', cls: '' };
+    if (v >= r.min && v <= r.max) return { text: 'Target', cls: 'badge-ok' };
+    if (v > r.max) return { text: 'Eccesso', cls: 'badge-warn' };
     return { text: 'Difetto', cls: 'badge-err' };
 }
 
@@ -679,19 +661,6 @@ function renderDosingTable() {
     renderPagination('dosing-pagination', dosingData.length, dosingPage, p => { dosingPage = p; renderDosingTable(); });
 }
 
-function buildFSMEvents(raw) {
-    if (!raw || raw.length < 2) return [];
-    const events = [];
-    for (let i = 0; i < raw.length - 1; i++) {
-        const stateVal = Math.round(raw[i].value);
-        const stateInfo = FSM_STATES[stateVal] || { name: `STATE_${stateVal}` };
-        const durMin = ((raw[i + 1].ts - raw[i].ts) / 60000).toFixed(1);
-        if (stateVal === 0 && durMin > 60) continue; // skip long IDLE
-        events.push({ ts: raw[i].ts, state: stateInfo, duration: durMin });
-    }
-    return events.reverse();
-}
-
 function renderFSMTable() {
     const tbody = document.getElementById('fsm-tbody');
     if (fsmData.length === 0) {
@@ -713,7 +682,7 @@ function updateDosaggiKPI() {
     el('dos-count').textContent = dosingData.length;
 
     if (dosingData.length > 0) {
-        const onTarget = dosingData.filter(c => c.phAfter >= 5.5 && c.phAfter <= 6.5).length;
+        const onTarget = dosingData.filter(c => getDosingResult(c).text === 'Target').length;
         el('dos-eff').textContent = Math.round(onTarget / dosingData.length * 100) + '%';
     }
 
@@ -824,7 +793,8 @@ async function exportCSV(tabId) {
         }
     });
 
-    const sorted = [...tsMap.entries()].sort((a, b) => a[0] - b[0]);
+    // ts: int ms in SIM, stringa ISO sulla board — "a - b" tra stringhe è NaN
+    const sorted = [...tsMap.entries()].sort((a, b) => new Date(a[0]) - new Date(b[0]));
     const header = 'timestamp,temp_c,ec_ms,ph,ph_mv,level,level_pct\n';
     const rows = sorted.map(([ts, vals]) => {
         const d = new Date(ts).toISOString();
@@ -847,9 +817,40 @@ async function exportCSV(tabId) {
  *  SOCKET.IO
  * ================================================================ */
 
+/* Avvisi persistenti nel banner sotto l'header, uno per tipo ('conn', 'mcu',
+   'fsm_error'): text = null lo toglie. Restano finché la condizione non rientra. */
+const _alerts = {};
+function setAlert(kind, text) {
+    if (text) _alerts[kind] = text; else delete _alerts[kind];
+    if (!errorContainer) return;
+    errorContainer.replaceChildren(...Object.values(_alerts).map(t => {
+        const d = document.createElement('div');
+        d.textContent = t;
+        return d;
+    }));
+    errorContainer.style.display = Object.keys(_alerts).length ? 'block' : 'none';
+}
+
+/* Salute del bridge MCU: striscia "Connection" del tab System + banner. */
+function setMcuHealth(healthy, silenceSec) {
+    const el = document.getElementById('sys-conn');
+    if (el) {
+        el.textContent = healthy ? 'MCU OK' : `MCU muto da ${silenceSec ?? '?'}s`;
+        el.classList.toggle('sysinfo-conn-bad', !healthy);
+    }
+    setAlert('mcu', healthy ? null
+        : `L'MCU non risponde da ${silenceSec ?? '?'}s: sensori e pompe non sono sotto controllo. `
+          + `Il watchdog della board prova a recuperare da solo (restart, poi reboot).`);
+}
+
+/* ERROR della FSM: il banner resta finché lo stato non cambia. */
+function syncFsmErrorAlert(state, detail) {
+    setAlert('fsm_error', state === 'ERROR' ? (detail || 'Impianto in ERROR: intervento richiesto') : null);
+}
+
 function initSocketIO() {
     socket.on('connect', () => {
-        if (errorContainer) { errorContainer.style.display = 'none'; errorContainer.textContent = ''; }
+        setAlert('conn', null);
         // Dopo ogni (ri)connessione risincronizza stato + pompe dalla fonte autorevole:
         // gli eventi emessi mentre il client era disconnesso NON vengono ritrasmessi da
         // Socket.IO, quindi senza questo recupero gli indicatori resterebbero sfasati.
@@ -857,10 +858,15 @@ function initSocketIO() {
     });
 
     socket.on('disconnect', () => {
-        if (errorContainer) {
-            errorContainer.textContent = 'Connessione persa. Verifica la connessione.';
-            errorContainer.style.display = 'block';
-        }
+        setAlert('conn', 'Connessione con la board persa: i dati mostrati non si aggiornano.');
+    });
+
+    socket.on('mcu_status', (msg) => setMcuHealth(!!msg.healthy, msg.silence_sec));
+
+    // Ri-emesso dal backend ogni 5 min finché si resta in ERROR
+    socket.on('alert', (msg) => {
+        if (msg.kind === 'fsm_error') syncFsmErrorAlert('ERROR', msg.message);
+        else setAlert(msg.kind || 'alert', msg.message);
     });
 
     // Live chart data
@@ -871,7 +877,10 @@ function initSocketIO() {
             const msg = sensor.transform ? sensor.transform(raw) : raw;
             if (msg == null) return;
             if (charts['live'] && charts['live'][key]) {
-                renderChartData(charts['live'][key], [msg]);
+                // Live: ogni punto è "adesso" → etichette HH:MM:SS. Senza
+                // questi flag si cadeva sul ramo data+ora e tutte le etichette
+                // uscivano identiche ("23/08, 09"), inutili e ruotate a 45°.
+                renderChartData(charts['live'][key], [msg], undefined, true, true);
             }
             updateKPI(key, msg);
         });
@@ -886,6 +895,7 @@ function initSocketIO() {
             statusEl.className = 'status-value ' + msg.state;
             statusEl.title = msg.detail_full || '';
         }
+        syncFsmErrorAlert(msg.state, msg.detail_full || msg.detail);
         // Avvia timer dal punto zero (transizione appena avvenuta)
         initStateTimer(msg.state, msg.duration_sec ?? null, 0);
 
@@ -986,7 +996,9 @@ async function reconcileSystemState() {
             }
             initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
             updateActionButtons(data.state);
+            syncFsmErrorAlert(data.state, data.state_detail_full || data.state_detail);
         }
+        if (data.mcu_healthy != null) setMcuHealth(data.mcu_healthy, data.mcu_last_ok_sec_ago);
         if (data.pumps) updatePumpStatus(data.pumps);
         const nextEl = document.getElementById('next-irrig-text');
         if (nextEl && data.next_irrigation) nextEl.textContent = data.next_irrigation;
@@ -1025,7 +1037,10 @@ function updateBatteryCard(b) {
         if (el('batt-updated')) el('batt-updated').textContent = b && b.error ? `Errore: ${b.error}` : 'BLE non disponibile';
         return;
     }
-    const stale = b.age_sec == null || b.age_sec > 150;   // host-reader gira ~1/min
+    // host-reader via cron ogni 5 min (install-board-fixes.sh) + fino a ~40s di
+    // lettura BLE: sotto 11 min è fresca. Con la vecchia soglia (150s, cron a 1 min)
+    // la card risultava "offline" per più di metà del tempo.
+    const stale = b.age_sec == null || b.age_sec > 660;
     const online = !!b.connected && !stale;
     if (conn) { conn.textContent = online ? 'connessa' : 'offline'; conn.className = 'battery-conn ' + (online ? 'on' : 'off'); }
 
@@ -1125,6 +1140,7 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
     if (!messages || messages.length === 0) return;
 
     const noDataDiv = document.getElementById(obj.canvas.id + '-nodata');
+    const chartBox = obj.canvas.parentElement;   // .chart-box: porta l'altezza
     const liveCircle = document.getElementById('live-circle');
     const isLive = obj.canvas.id.endsWith('-live-chart');
 
@@ -1159,12 +1175,12 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
     const hasData = obj.data.labels.length > 0;
 
     if (!hasData) {
-        if (obj.canvas) obj.canvas.style.display = 'none';
+        if (chartBox) chartBox.style.display = 'none';
         if (noDataDiv) noDataDiv.style.display = 'flex';
         if (isLive && liveCircle) { liveCircle.style.display = 'none'; liveCircle.classList.remove('flash'); }
         if (obj.chart) { obj.chart.destroy(); obj.chart = null; }
     } else {
-        if (obj.canvas) obj.canvas.style.display = 'block';
+        if (chartBox) chartBox.style.display = 'block';
         if (noDataDiv) noDataDiv.style.display = 'none';
 
         if (isLive && liveCircle) {
@@ -1191,6 +1207,26 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
     }
 }
 
+/* Soglie dal server → allarmi KPI, bande dei grafici, esito dosaggi. Prima le
+   bande restavano ai valori cablati in RANGE_BANDS qualunque soglia fosse
+   configurata; i grafici già creati vengono aggiornati in place. */
+function applyThresholds(t) {
+    for (const k of ['ph', 'ec']) {
+        const min = t[`${k}_min`], max = t[`${k}_max`];
+        KPI_ALERTS[k].min = RANGE_BANDS[k].min = min;
+        KPI_ALERTS[k].max = RANGE_BANDS[k].max = max;
+        for (const tab of Object.values(charts)) {
+            const c = tab[k] && tab[k].chart;
+            const box = c && c.options.plugins.annotation && c.options.plugins.annotation.annotations.optimalBand;
+            if (box && (box.yMin !== min || box.yMax !== max)) {
+                box.yMin = min;
+                box.yMax = max;
+                c.update('none');
+            }
+        }
+    }
+}
+
 function newChart(ctx, obj, sensorKey) {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)';
@@ -1198,6 +1234,10 @@ function newChart(ctx, obj, sensorKey) {
 
     const opts = {
         responsive: true,
+        // L'altezza la decide .chart-box in CSS (per breakpoint): con il
+        // rapporto 2:1 di default un grafico su telefono era alto 162px, di
+        // cui ~100 mangiati dalle etichette ruotate.
+        maintainAspectRatio: false,
         animation: false,
         scales: {
             y: { grid: { color: gridColor }, ticks: { color: tickColor } },
@@ -1263,7 +1303,7 @@ function buildSettingsHTML() {
             <div class="sysinfo-item"><span class="sysinfo-label">Next irrigation</span><span class="sysinfo-value" id="sys-next-irrig">--</span></div>
             <div class="sysinfo-item"><span class="sysinfo-label">Uptime</span><span class="sysinfo-value" id="sys-uptime">--</span></div>
             <div class="sysinfo-item"><span class="sysinfo-label">Sensor interval</span><span class="sysinfo-value" id="sys-interval">--</span></div>
-            <div class="sysinfo-item"><span class="sysinfo-label">Connection</span><span class="sysinfo-value sysinfo-conn" id="sys-conn">OK</span></div>
+            <div class="sysinfo-item"><span class="sysinfo-label">Connection</span><span class="sysinfo-value sysinfo-conn" id="sys-conn">--</span></div>
         </div>
 
         <!-- CONFIGURATION GRID -->
@@ -1287,6 +1327,7 @@ function buildSettingsHTML() {
                 <div class="setting-row"><label>V a 0 mS/cm</label><input type="number" step="0.01" id="cfg-ec-cal-v0" value="0"></div>
                 <div class="setting-row"><label>V di riferimento</label><input type="number" step="0.01" id="cfg-ec-cal-vref" value="2.5"></div>
                 <div class="setting-row"><label>mS/cm a V riferimento</label><input type="number" step="0.01" min="0" id="cfg-ec-cal-ref" value="1.5"></div>
+                <div class="setting-row"><label>Compensazione termica (/°C, 0 = off)</label><input type="number" step="0.001" min="0" max="0.05" id="cfg-ec-cal-tcoef" value="0.02"></div>
                 <button class="btn btn-save" onclick="saveEcCalibration()">Save calibrazione EC</button>
             </div>
 
@@ -1402,7 +1443,11 @@ async function loadSystemStatus() {
         // Timer stato: ripristina dal server (elapsed noto, si sincronizza)
         if (data.state) {
             const statusEl = el('system-status');
-            if (statusEl) { statusEl.textContent = data.state; statusEl.className = 'status-value ' + data.state; }
+            if (statusEl) {
+                // Stesso formato di reconcileSystemState: prima qui si perdeva " · pH"
+                statusEl.textContent = data.state_detail ? `${data.state} · ${data.state_detail}` : data.state;
+                statusEl.className = 'status-value ' + data.state;
+            }
             initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
         }
 
@@ -1433,11 +1478,7 @@ async function loadSystemStatus() {
             if (el('cfg-ph-max')) el('cfg-ph-max').value = data.thresholds.ph_max;
             if (el('cfg-ec-min')) el('cfg-ec-min').value = data.thresholds.ec_min;
             if (el('cfg-ec-max')) el('cfg-ec-max').value = data.thresholds.ec_max;
-            // Update alert thresholds
-            KPI_ALERTS.ph.min = data.thresholds.ph_min;
-            KPI_ALERTS.ph.max = data.thresholds.ph_max;
-            KPI_ALERTS.ec.min = data.thresholds.ec_min;
-            KPI_ALERTS.ec.max = data.thresholds.ec_max;
+            applyThresholds(data.thresholds);
         }
         if (el('cfg-interval')) el('cfg-interval').value = data.sensor_interval;
 
@@ -1457,6 +1498,7 @@ async function loadSystemStatus() {
             if (el('cfg-ec-cal-v0')   && ec.voltage_zero != null) el('cfg-ec-cal-v0').value   = ec.voltage_zero;
             if (el('cfg-ec-cal-vref') && ec.voltage_ref  != null) el('cfg-ec-cal-vref').value = ec.voltage_ref;
             if (el('cfg-ec-cal-ref')  && ec.ec_ref_ms    != null) el('cfg-ec-cal-ref').value  = ec.ec_ref_ms;
+            if (el('cfg-ec-cal-tcoef') && ec.temp_coeff  != null) el('cfg-ec-cal-tcoef').value = ec.temp_coeff;
         }
 
         // Livello vasca (ultrasuoni)
@@ -1584,6 +1626,7 @@ async function saveEcCalibration() {
         ec_cal_v0:     el('cfg-ec-cal-v0')?.value   || '',
         ec_cal_vref:   el('cfg-ec-cal-vref')?.value || '',
         ec_cal_ref_ms: el('cfg-ec-cal-ref')?.value  || '',
+        ec_cal_tcoef:  el('cfg-ec-cal-tcoef')?.value ?? '',   // "0" è valido: spegne la compensazione
     }), 'Calibrazione EC');
 }
 

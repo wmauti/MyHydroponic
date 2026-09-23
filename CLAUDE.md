@@ -32,7 +32,7 @@ SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
 
 ## Architecture notes that span files
 
-**The FSM is the spine.** `main_loop()` (bottom of `main.py`) runs every `interval` seconds: read sensors → log to DB → evaluate state → emit Socket.IO. States: `IDLE · REFILLING · IRRIGATING · DRAINING · DOSING · MIXING · RECIRCULATING · ERROR`. All transitions go through `enter_state()`, which is the single place that: writes `fsm_state` to the DB, records to `fsm_log`, pushes `state_changed` over socket, and invalidates the analytics cache. Touch state through it, never by assigning `state` directly.
+**The FSM is the spine.** `main_loop()` (bottom of `main.py`) runs every `interval` seconds: read sensors → log to DB → evaluate state → emit Socket.IO. Timed states (DOSING, MIXING, refill pulses…) are only checked on wake-up, so the loop sleeps `_sleep_budget()` = `interval` shortened to the next FSM deadline — a flat `sleep(interval)` kept a 10s dose pump on for 30s. States: `IDLE · REFILLING · IRRIGATING · DRAINING · DOSING · MIXING · RECIRCULATING · ERROR`. All transitions go through `enter_state()`, which is the single place that: writes `fsm_state` to the DB, records to `fsm_log`, pushes `state_changed` over socket, and invalidates the analytics cache. Touch state through it, never by assigning `state` directly.
 
 **Concurrency**: HTTP handlers (manual dose, config saves) run on a different thread from `main_loop()`. `_fsm_lock` guards every state transition and pump activation; it is acquired only around critical sections, **never held during `sleep`**. Manual operations set `_manual_op_until` — while it's in the future, `main_loop()` yields and lets the manual thread drive `DOSING→MIXING→IDLE` so the header/pumps stay coherent.
 
@@ -49,6 +49,21 @@ SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
 ## Config & persistence
 
 All runtime config + logs live in `<repo>/config/` (anchored to `main.py`'s location, **not** CWD — App Lab launches from varying directories). The dir is gitignored except `.gitkeep`; files are auto-generated. `config_manager.py` holds `DEFAULT_CONFIG` and deep-merges the on-disk `config.json` over it, so adding a default there is enough — old config files keep working. Calibration: `phdata.txt` (pH 2-point), `ec_calibration` block in config (EC 2-point). When the config dir is read-only, UI edits stay in memory and are lost on restart (logged at boot).
+
+**InfluxDB retention: 7 giorni di default, e li cancella davvero.** Il brick
+`dbstorage_tsstore` crea il bucket `arduinostorage` con `Retention 168h0m0s`, quindi
+tutto lo storico delle measure sparisce dopo una settimana — silenziosamente, e i
+backup non aiutano perché è il DB stesso a scadere gli shard. Verificato il 03/09/2026:
+sopravvivevano solo gli shard 25 e 26, e `/api/liquids/consumption` rispondeva su 8
+punti. Il fix (retention a `8760h`) sta in `board/install-board-fixes.sh` ed è
+idempotente; `deploy.sh` controlla e avvisa se torna a 168h — perché App Lab, ricreando
+il container, la rimette al default. **Prima di progettare qualsiasi analisi storica,
+controllare quanto storico esiste davvero**, non quanto ne chiede l'endpoint.
+
+Corollario: `on_export_csv`/`read_samples` usano `limit=20000` per measure e tagliano
+dai più vecchi in avanti, **perdendo i dati recenti senza errore**. Finestre sicure
+misurate: ≤14 giorni a `1m`, ≤60 giorni a `5m`; oltre, l'endpoint torna solo l'header.
+Chi legge storico lungo deve spezzare in chunk temporali.
 
 ## Frontend (`assets/app.js`, single file)
 
@@ -97,22 +112,32 @@ caches: add the folder line; don't enumerate inside.
 ├── hot.md                    — generated: "hot cache" summary of the UNO Q wiki vault
 ├── index.md                  — generated: index of the UNO Q wiki vault
 │
+├── backups/                  — generated: archivi di backup della board (gitignored, rotazione KEEP=14)
+│
 ├── board/                    — script di sistema della board (fuori dallo zip di deploy, si installano a mano)
 │   ├── backup-restore.sh     — backup/ripristino di config+InfluxDB+credenziali prima di un update di sistema
 │   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, escalation restart router → reboot
 │   ├── install-board-fixes.sh — installer idempotente (watchdog + journald 200M + tailscaled quiet + cron batteria)
 │   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl finti
 │
+├── forecast/                 — analisi previsionale TimesFM, gira sul SERVER GPU (fuori dallo zip di deploy)
+│   ├── model.py              — Forecaster: SeasonalNaive / Persistence / TimesFM (3.0 o 2.5), stessa firma
+│   ├── run.py                — fetch+store sqlite, backtest a origine scorrevole, compare, check anomalie, alert Telegram
+│   ├── Dockerfile            — base pytorch/CUDA + timesfm[torch], cache HF su volume
+│   ├── compose.yml           — servizio `forecast` (GPU) + `collector` (raccolta ogni 30 min)
+│   ├── README.md             — avvio, comandi, baseline misurate, licenza dei pesi
+│   └── history.db            — generated: store locale (gitignored)
+│
 ├── python/                   — MPU brain (Debian Linux): FSM, dosing/PID, REST + Socket.IO
 │   ├── main.py               — entry; FSM main_loop(), REST/Socket.IO handlers, enter_state()
 │   ├── config_manager.py     — DEFAULT_CONFIG + deep-merge of config/config.json
 │   ├── time_manager.py       — layered time: internet → RTC → extrapolation → system clock
 │   ├── liquids_manager.py    — liquids/nutrient inventory + consumption tracking
-│   ├── pid_controller.py     — PID dosing controller
+│   ├── pid_controller.py     — PID dosing controller (integrale per ciclo; `python3 pid_controller.py` = self-check)
 │   ├── predictive_model.py   — predictive dosing model
 │   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json)
 │   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
-│   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json)
+│   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json); pump + ml per ciclo → fonte di predictive_model.dose_efficacy()
 │   ├── litime_battery.py     — LiTime battery state: snapshot() reads config/battery_state.json (+ frame parser, SIM writer) → /api/system_status battery card
 │   ├── litime_host_read.py   — one-shot BLE reader run ON THE HOST via cron (container has no D-Bus); writes config/battery_state.json
 │   ├── DFRobot_PH.py         — vendored pH sensor driver
@@ -135,8 +160,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── ntc_temp.h            — vendored NTC temperature driver
 │   ├── ssd1306_i2c_min.h     — vendored SSD1306 OLED driver (minimal)
 │   ├── oled_display.h        — OLED display helpers
-│   ├── lcd_i2c.h             — I2C LCD driver
-│   ├── ultrasonic_level.h    — vendored ultrasonic level driver
+│   ├── ultrasonic_level.h    — vendored ultrasonic level driver (ULTRASONIC_DEBUG=1 per diagnosi RX)
 │   └── .claude-flow/         — generated: claude-flow per-dir artifacts
 │
 ├── assets/                   — web UI served by the web_ui brick

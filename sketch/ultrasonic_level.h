@@ -74,8 +74,10 @@
 //       • si vedono "FF .. .. .." e "cm=.." valido  → tutto ok
 //     Le stampe avvengono nel contesto loop() → sicure (non in provide()).
 #ifndef ULTRASONIC_DEBUG
-#  define ULTRASONIC_DEBUG     1   // 0 in produzione (riduce rumore seriale);
-                                   // rimetti a 1 per ri-diagnosticare il cablaggio RX
+#  define ULTRASONIC_DEBUG     0   // 0 in produzione: ogni byte stampato in hex sono
+                                   // decine di Monitor.print/s sullo STESSO canale
+                                   // seriale del bridge (quello che si wedgia).
+                                   // Rimetti a 1 per ri-diagnosticare il cablaggio RX.
 #endif
 
 // ---- stato interno -----------------------------------------------------

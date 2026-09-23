@@ -67,9 +67,11 @@ def _save_unlocked():
         print(f"[DOSE][LOG] save fail: {e}")
 
 
-def record(ts_ms, ph_before, ph_after, ec_before, ec_after, source):
+def record(ts_ms, ph_before, ph_after, ec_before, ec_after, source, pump=None, ml=None):
     """Registra un ciclo di dosaggio COMPLETATO (dose reale + mixing finito).
-    I tentativi bloccati non arrivano qui: niente cicli fantasma."""
+    I tentativi bloccati non arrivano qui: niente cicli fantasma.
+    pump ("ph_down" | "nutrients") e ml dispensati servono a dose_efficacy():
+    senza, un ciclo EC e uno pH erano indistinguibili. Gli eventi vecchi non li hanno."""
     with _lock:
         if _path is None:
             return
@@ -79,6 +81,8 @@ def record(ts_ms, ph_before, ph_after, ec_before, ec_after, source):
             "ec_before": round(float(ec_before), 3) if ec_before is not None else None,
             "ec_after":  round(float(ec_after), 3)  if ec_after  is not None else None,
             "source":    str(source),
+            "pump":      pump,
+            "ml":        round(float(ml), 3) if ml is not None else None,
         }
         _events.append([int(ts_ms), payload])
         cutoff = int(ts_ms) - _RETENTION_MS

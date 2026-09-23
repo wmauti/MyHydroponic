@@ -113,6 +113,7 @@ body {
 [data-theme="dark"] body {
     background: var(--bg-body);
     min-height: 100vh;
+    min-height: 100dvh;   /* 100vh include la barra del browser su mobile */
 }
 
 .app-container {
@@ -407,6 +408,20 @@ body {
  *  PUMP STATUS BAR
  * ================================================================ */
 
+/* Avvisi persistenti sotto l'header (connessione, MCU muto, FSM in ERROR):
+   un messaggio per riga, restano finché la condizione non rientra. */
+.error-message {
+    margin-bottom: 16px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border-left: 4px solid var(--state-danger);
+    background: var(--state-danger-bg);
+    color: var(--state-danger);
+    font-size: 13px;
+    font-weight: 600;
+}
+.error-message > div + div { margin-top: 4px; }
+
 .pump-bar {
     display: flex;
     gap: 8px;
@@ -603,8 +618,9 @@ body {
  * ================================================================ */
 
 .tabs {
-    /* flex-wrap (niente scroll): su schermi stretti le tab vanno a capo su più
-       righe invece di scorrere, così sono SEMPRE tutte visibili senza barra. */
+    /* Su desktop le tab stanno su una riga e vanno a capo se serve. Sotto i
+       768px si passa a scorrimento orizzontale (vedi media query): con i
+       target da 44px il wrap costava 3 righe = 132px di cromo sopra i dati. */
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
@@ -726,6 +742,19 @@ body {
     min-width: 280px;
     max-width: 640px;
 }
+
+/* Il canvas vive in un box ad altezza fissa: Chart.js gira con
+   maintainAspectRatio:false e riempie questo box, così l'altezza è una
+   scelta di CSS per breakpoint invece del rapporto 2:1 di default
+   (che su telefono dava grafici alti 162px, ~100 di etichette ruotate).
+   position:relative è il requisito di Chart.js per leggere la taglia. */
+.chart-box {
+    position: relative;
+    width: 100%;
+    height: 260px;
+}
+
+.derived-container .chart-box { height: 200px; }
 
 /* FIX 06 — griglia esplicita a colonne uguali: niente grafico orfano. */
 .derived-row {
@@ -1800,6 +1829,7 @@ body {
     font-family: 'Roboto Mono', monospace;
 }
 .sysinfo-conn { color: var(--state-neutral); font-weight: 700; }
+.sysinfo-conn.sysinfo-conn-bad { color: var(--state-danger); }
 
 /* Battery card (System tab) */
 .battery-conn {
@@ -1960,16 +1990,75 @@ body {
 }
 
 @media (max-width: 768px) {
-    body { padding: 10px; }
+    /* padding-left/right rispettano il notch in landscape */
+    body {
+        padding: 10px;
+        padding-left: max(10px, env(safe-area-inset-left));
+        padding-right: max(10px, env(safe-area-inset-right));
+        padding-bottom: max(10px, env(safe-area-inset-bottom));
+    }
     .brand-mark { font-size: 12px; }
-    .arduino-logo { height: 16px; }
+    /* FIX 7 — il logo andava a capo da solo sotto ai pulsanti: sembrava rotto */
+    .arduino-logo { display: none; }
     .status-value-lg { font-size: 24px; padding: 5px 14px; }
     .state-progress-wrap { width: 180px; }
     .state-timer { width: 180px; }
-    .tab { padding: 7px 10px; font-size: 11px; min-height: 34px; }
+
+    /* FIX 5 — una riga che scorre invece di 3 righe impilate */
+    .tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: thin;
+        -webkit-overflow-scrolling: touch;
+    }
+    .tab, .tabs-divider { flex: 0 0 auto; }
+
+    /* FIX 5 — KPI a 2 colonne di pari altezza invece di 3+2 sfrangiato.
+       L'ultima card di un numero dispari prende la riga intera. */
+    .kpi-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+    .kpi-card, .kpi-card-sm { min-width: 0; padding: 10px 12px; }
+    .kpi-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+    /* In griglia le card sono già di pari altezza: il min-height sull'etichetta
+       (che su desktop tiene allineate le righe) qui è solo spazio sprecato. */
+    .kpi-label {
+        font-size: 10px;
+        letter-spacing: 0.4px;
+        margin-bottom: 4px;
+        min-height: 0;
+    }
+    .kpi-range { font-size: 10px; margin-top: 2px; }
+
+    /* FIX 1 — la griglia derivata restava a 2 colonne: su telefono
+       significava canvas da 138x68px, illeggibili. */
+    .derived-row { grid-template-columns: 1fr; }
+    .chart-box, .derived-container .chart-box { height: 240px; }
+
+    /* FIX 6 — target da 44px sui comandi (STOP ALL stava a 36px) */
+    .tab { padding: 7px 12px; font-size: 11px; min-height: 44px; }
     .kpi-value { font-size: 20px; }
     .actions { flex-wrap: wrap; gap: 6px; }
-    .btn { padding: 8px 12px; font-size: 11px; min-height: 36px; }
+    .btn { padding: 8px 12px; font-size: 11px; min-height: 44px; }
+    /* Il toggle tema va nell'angolo in alto a destra, sulla riga del brand:
+       in flusso finiva da solo su una riga sua (44px di header sprecati),
+       lo stesso difetto che aveva il logo Arduino. */
+    .header { position: relative; }
+    .btn-theme {
+        width: 44px;
+        height: 44px;
+        position: absolute;
+        top: 0;
+        right: 0;
+    }
+    .actions { flex: 1 1 100%; }
+    input[type="number"],
+    input[type="text"],
+    input[type="time"],
+    input[type="date"],
+    select { min-height: 44px; }
     .pump-bar { gap: 6px; }
     .pump-indicator { padding: 4px 8px; font-size: 10px; }
     .pump-info { margin-left: 0; }
@@ -1983,7 +2072,13 @@ body {
 }
 
 @media (max-width: 480px) {
-    body { padding: 8px; }
+    body {
+        padding: 8px;
+        padding-left: max(8px, env(safe-area-inset-left));
+        padding-right: max(8px, env(safe-area-inset-right));
+        padding-bottom: max(8px, env(safe-area-inset-bottom));
+    }
+    .chart-box, .derived-container .chart-box { height: 220px; }
     .header-left { gap: 8px; }
     .brand-mark { font-size: 11px; }
     .server-clock { font-size: 11px; }
@@ -1991,11 +2086,17 @@ body {
     .state-progress-wrap { width: 140px; }
     .state-timer { width: 140px; }
     .status-value { font-size: 12px; padding: 3px 8px; }
-    .kpi-card { min-width: 100px; padding: 10px 12px; }
+    .kpi-card { min-width: 0; padding: 10px 12px; }
     .kpi-label { font-size: 10px; }
     .kpi-value { font-size: 18px; }
     .pump-indicator { font-size: 10px; padding: 3px 6px; }
     .sysinfo-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* Landscape basso (telefono ruotato): il cromo mangia tutto lo schermo,
+   i grafici tornano bassi ma restano leggibili. */
+@media (max-height: 480px) and (orientation: landscape) {
+    .chart-box, .derived-container .chart-box { height: 200px; }
 }
 
 /* ── Settings section helpers ─────────────────────────────────── */

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import threading
 import time
@@ -49,8 +50,8 @@ DEFAULT_PID_CONFIG = {
     "pid_enabled": False,
     # Setpoint = media dei threshold min/max (calcolato a runtime da CFG)
     "ph": {
-        "kp": 1.5,
-        "ki": 0.05,
+        "kp": 1.5,                           # ml per unità di errore
+        "ki": 0.05,                          # ml per unità di errore per ciclo (vedi compute)
         "kd": 0.0,
         "deadband": 0.10,                    # |e| < 0.10 → no dose
         "dose_max_per_cycle_ml": 3.0,        # hard cap per dose
@@ -85,6 +86,15 @@ DEFAULT_PID_CONFIG = {
 }
 
 
+# Limiti dei parametri per-loop accettati da update_config (default: >= 0).
+_LOOP_LIMITS = {"dose_min_sec": (1, 120), "dose_max_sec": (1, 120)}
+
+# Dopo questa pausa senza calcoli PID l'integrale riparte da zero: una sequenza
+# di correzioni sono cicli consecutivi (cooldown 15 min), un buco di ore è un
+# episodio nuovo — irrigazioni e rabbocchi hanno cambiato la soluzione.
+INTEGRAL_STALE_SEC = 2 * 3600
+
+
 # ============================================================================
 # Stato interno (per-loop)
 # ============================================================================
@@ -96,12 +106,15 @@ class _PIDLoop:
         "name", "integral", "last_error", "last_ts",
         "last_u_ml", "last_dose_ts", "hourly_doses",
         "noisy_count", "ineffective_count", "lockout_until_ts",
-        "last_sigma",
+        "last_sigma", "pending_integral",
     )
 
     def __init__(self, name: str):
         self.name = name
         self.integral = 0.0
+        # Integrale calcolato dall'ultimo compute(): diventa `integral` solo se
+        # la dose parte davvero (commit_integral). Vedi compute().
+        self.pending_integral: Optional[float] = None
         self.last_error: Optional[float] = None
         self.last_ts: Optional[float] = None
         self.last_u_ml: Optional[float] = None
@@ -117,6 +130,7 @@ class _PIDLoop:
         """Reset integratore + memoria errore (chiamare quando PID viene
         ri-abilitato dopo lungo stop, come specificato in sezione L)."""
         self.integral = 0.0
+        self.pending_integral = None
         self.last_error = None
         self.last_ts = None
 
@@ -256,9 +270,13 @@ def update_config(fields: dict) -> dict:
                     _cfg[k] = bool(fields[k])
                 else:
                     try:
-                        _cfg[k] = type(_cfg[k])(fields[k])
+                        v = type(_cfg[k])(fields[k])
                     except (TypeError, ValueError):
-                        pass
+                        continue
+                    # Negativi rifiutati: dry_run_protect_ml < 0 spegneva la
+                    # protezione bottiglia vuota, max_* = 0 il supervisor.
+                    if v >= (1 if k.startswith("max_") else 0):
+                        _cfg[k] = v
         for loop_name in ("ph", "ec"):
             patch = fields.get(loop_name)
             if not isinstance(patch, dict):
@@ -267,9 +285,16 @@ def update_config(fields: dict) -> dict:
                 if k not in _cfg[loop_name]:
                     continue
                 try:
-                    _cfg[loop_name][k] = type(_cfg[loop_name][k])(v)
+                    v = type(_cfg[loop_name][k])(v)
                 except (TypeError, ValueError):
-                    pass
+                    continue
+                # kp/ki negativi invertono il controllo; dose_*_sec fuori
+                # [1, 120] toglieva il tetto di sicurezza (stesso limite di dosing_sec).
+                lo, hi = _LOOP_LIMITS.get(k, (0, float("inf")))
+                if math.isfinite(v) and v >= lo:
+                    _cfg[loop_name][k] = type(v)(min(v, hi))
+            p = _cfg[loop_name]
+            p["dose_min_sec"] = min(p["dose_min_sec"], p["dose_max_sec"])
         # Se PID viene riabilitato → reset integratori (sezione L)
         if fields.get("pid_enabled") is True:
             _ph_loop.reset()
@@ -399,9 +424,15 @@ def compute(kind: str, measured: float,
         params = _effective_params(kind)
         loop = _select_loop(kind)
         cfg_snapshot = copy.deepcopy(_cfg)
-        sp = _setpoints[kind]
 
     out["dry_run"] = not cfg_snapshot["pid_enabled"]
+
+    # read_PH() ritorna NaN con calibrazione degenere: senza questo guard il NaN
+    # entrava nell'integratore (NaN per sempre) e il loop smetteva di dosare
+    # in silenzio fino al riavvio.
+    if not math.isfinite(out["measured"]):
+        out["reason"] = "lettura sensore non valida"
+        return out
 
     # Lockout attivo? blocca preventivamente
     if loop.lockout_until_ts is not None and now_sec < loop.lockout_until_ts:
@@ -435,12 +466,21 @@ def compute(kind: str, measured: float,
     out["error"] = round(error, 4)
     deadband = float(params["deadband"])
 
+    # Episodio vecchio: la memoria integrale/derivativa non descrive più la vasca.
+    if loop.last_ts is not None and now_sec - loop.last_ts > INTEGRAL_STALE_SEC:
+        loop.integral = 0.0
+        loop.last_error = None
+    loop.pending_integral = None
+
     if abs(error) < deadband:
         out["in_deadband"] = True
         out["reason"] = f"|e|={abs(error):.3f} < deadband={deadband:.3f}"
         loop.last_error = error
         loop.last_ts = now_sec
-        # Reset ineffective counter (siamo dentro tolleranza → ok)
+        # Obiettivo raggiunto: azzera l'integrale (con una sola pompa per loop
+        # non c'è un'uscita "di mantenimento" da tenere: residuo = windup) e
+        # il contatore inefficaci.
+        loop.integral = 0.0
         loop.ineffective_count = 0
         return out
 
@@ -452,22 +492,24 @@ def compute(kind: str, measured: float,
                          "(serve pH-up o diluizione EC)")
         loop.last_error = error
         loop.last_ts = now_sec
+        loop.integral = 0.0   # overshoot: l'integrale spingerebbe ancora nella direzione sbagliata
         return out
 
-    # PID discreto
-    # Δt = tempo dall'ultimo tick (un "tick" PID = un ciclo DOSING→MIXING)
-    dt = float(now_sec - loop.last_ts) if loop.last_ts is not None else 0.0
-    # Se dt = 0 (primo tick), evita divisione per zero nel termine D
-    if dt <= 0:
-        dt = 1.0
-
-    # Anti-windup back-calc: aggiorna integral PROVVISORIO, poi correggi se sat.
-    provisional_integral = loop.integral + error * dt
+    # PID discreto, un passo = un ciclo di dosaggio (Δt = 1). Prima Δt erano i
+    # SECONDI dall'ultimo tick: con tick a 15 min–ore di distanza e·Δt valeva
+    # centinaia, l'uscita saturava al secondo tick e l'anti-windup congelava
+    # l'integrale lì per sempre — il termine I non contribuiva in modo sensato.
+    # Ora Ki è "ml per unità di errore per ciclo inefficace".
+    #
+    # L'integrale avanza solo se la dose parte davvero (commit_integral): compute()
+    # gira anche in dry-run, per il loop messo in coda e per quello non scelto,
+    # e ogni chiamata lo avrebbe fatto crescere senza alcuna dose.
+    provisional_integral = loop.integral + error
     p_term = params["kp"] * error
     i_term = params["ki"] * provisional_integral
     d_term = 0.0
     if params["kd"] > 0 and loop.last_error is not None:
-        d_term = params["kd"] * (error - loop.last_error) / dt
+        d_term = params["kd"] * (error - loop.last_error)
     u_pre = p_term + i_term + d_term
     out["u_ml"] = round(u_pre, 4)
 
@@ -489,12 +531,9 @@ def compute(kind: str, measured: float,
     # Anti-windup: se l'output è stato saturato, congela l'integratore
     # (back-calculation: rimuove l'incremento di errore che ha portato sat.)
     saturated = (u_clipped < u_pre) or (u_final < u_clipped)
-    if saturated:
-        loop.integral = loop.integral  # NON aggiorniamo
-    else:
-        loop.integral = provisional_integral
+    loop.pending_integral = loop.integral if saturated else provisional_integral
 
-    out["integral"] = round(loop.integral, 4)
+    out["integral"] = round(loop.pending_integral, 4)
 
     # Aggiorna memoria errore (per termine D al prossimo tick)
     loop.last_error = error
@@ -543,7 +582,20 @@ def apply_pump_flow(result: dict, pump_flow_ml_min: float) -> dict:
                min(round(t_on), int(params["dose_max_sec"])))
     result["duration_sec"] = int(t_on)
     result["pump_flow_ml_min"] = float(pump_flow_ml_min)
+    # Arrotondamento/clamp dei secondi cambiano i ml che escono davvero: il cap
+    # orario va contato su quelli (0.2 ml chiesti → 1 s minimo → 0.5 ml a 30 ml/min).
+    result["dose_ml"] = round(t_on * float(pump_flow_ml_min) / 60.0, 4)
     return result
+
+
+def commit_integral(kind: str) -> None:
+    """Chiamato quando la pompa decisa dal PID parte davvero: l'integrale
+    calcolato da compute() diventa lo stato del loop (vedi compute)."""
+    loop = _select_loop(kind)
+    with _lock:
+        if loop.pending_integral is not None:
+            loop.integral = loop.pending_integral
+            loop.pending_integral = None
 
 
 def register_executed_dose(kind: str, dose_ml: float,
@@ -641,3 +693,33 @@ def force_reset_lockouts() -> None:
         _ec_loop.lockout_until_ts = None
         _ec_loop.noisy_count = 0
         _ec_loop.ineffective_count = 0
+
+
+def _demo():
+    """Self-check: `python3 pid_controller.py`. Integrale per ciclo, commit solo
+    su dose reale, reset su deadband/pausa lunga, guard NaN, ml reali dopo il
+    clamp dei secondi, limiti di update_config."""
+    import tempfile
+    init(os.path.join(tempfile.mkdtemp(), "pid.json"), ph_setpoint=6.0, ec_setpoint=1.5)
+    update_config({"pid_enabled": True, "ultra_conservative": False,
+                   "ph": {"kp": 1.0, "ki": 0.5, "deadband": 0.1,
+                          "dose_max_per_cycle_ml": 10, "dose_max_per_hour_ml": 100}})
+    t0 = 1_000_000.0
+    assert abs(compute("ph", 6.5, now_sec=t0)["u_ml"] - 0.75) < 1e-9          # 1*0.5 + 0.5*0.5
+    assert abs(compute("ph", 6.5, now_sec=t0 + 900)["u_ml"] - 0.75) < 1e-9    # niente commit
+    commit_integral("ph")
+    assert abs(compute("ph", 6.5, now_sec=t0 + 1800)["u_ml"] - 1.0) < 1e-9    # 0.5 + 0.5*1.0
+    commit_integral("ph")
+    assert compute("ph", 6.05, now_sec=t0 + 2700)["in_deadband"] and _ph_loop.integral == 0.0
+    _ph_loop.integral = 3.0
+    assert abs(compute("ph", 6.5, now_sec=t0 + 2700 + 3 * 3600)["u_ml"] - 0.75) < 1e-9  # >2h
+    assert not compute("ph", float("nan"), now_sec=t0 + 20000)["allow_dose"]
+    r = apply_pump_flow(compute("ph", 6.2, now_sec=t0 + 20100), 30.0)          # 0.3 ml → 1 s
+    assert r["duration_sec"] == 1 and abs(r["dose_ml"] - 0.5) < 1e-9
+    update_config({"ph": {"kp": -1, "dose_max_sec": 999}})
+    assert get_config()["ph"]["kp"] == 1.0 and get_config()["ph"]["dose_max_sec"] == 120
+    print("pid_controller self-check OK")
+
+
+if __name__ == "__main__":
+    _demo()

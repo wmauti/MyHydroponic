@@ -146,8 +146,10 @@ ui.expose_api("GET", "/get_samples/{resource}/{start}/{aggr_window}", on_get_sam
 # API per comandi manuali
 def on_command(cmd: str):
     # fix bug #1: dichiarazione global spostata a livello funzione
-    global _dosing_attempts_since_irrigation
+    global _dosing_attempts_since_irrigation, _manual_op_gen, _manual_op_until
     print(f"[API] Ricevuto comando: {cmd}")
+    if cmd not in ("start_irrigation", "stop_all", "start_recirculation", "refill_on"):
+        return {"status": "error", "message": f"comando sconosciuto: {cmd}"}
     with _fsm_lock:
         if cmd == "start_irrigation":
             # Guard FSM: i comandi manuali di avvio sono validi solo da IDLE.
@@ -170,6 +172,11 @@ def on_command(cmd: str):
             set_pump("irrigation", True)
             lcd_show_status(1)
         elif cmd == "stop_all":
+            # Annulla un dosaggio/test manuale in corso: senza questo il thread
+            # manuale, al risveglio, riaccendeva il ricircolo e rientrava in MIXING
+            # dopo che l'utente aveva premuto stop.
+            _manual_op_gen += 1
+            _manual_op_until = 0
             # fix bug #manual-drain: se l'irrigazione è in corso, non saltare il DRAINING
             # (il drenaggio è necessario per non allagare il substrato tra un ciclo e l'altro).
             # In tutti gli altri stati → IDLE immediato (emergency stop).
@@ -234,7 +241,10 @@ def on_system_status():
                 next_irrig = f"{h:02d}:00"
                 break
     if next_irrig is None:
-        next_irrig = f"{sorted(WATERING_HOURS)[0]:02d}:00 (domani)"
+        # Lista vuota = irrigazione automatica disattivata: prima qui era IndexError
+        # e /api/system_status rispondeva 500 per sempre.
+        next_irrig = (f"{sorted(WATERING_HOURS)[0]:02d}:00 (domani)" if WATERING_HOURS
+                      else "disattivata")
 
     state_elapsed = round(elapsed_in_state())
     state_duration = _state_duration()
@@ -272,6 +282,7 @@ def on_system_status():
             "voltage_zero": EC_CAL_V0,
             "voltage_ref":  EC_CAL_VREF,
             "ec_ref_ms":    EC_CAL_REF_MS,
+            "temp_coeff":   EC_CAL_TCOEF,
         },
         "level_sensor": {
             "enabled":            LEVEL_ENABLED,
@@ -298,6 +309,17 @@ def _persist_error(e, path=None):
                         f"{e}. Andrà perso al riavvio.")}
 
 
+def _num(s, current):
+    """Parametro float opzionale da querystring: "" → valore corrente.
+    NaN/inf rifiutati: float("nan") passava tutti i confronti di validazione."""
+    if s == "":
+        return current
+    v = float(s)
+    if not math.isfinite(v):
+        raise ValueError(f"valore non valido: {s}")
+    return v
+
+
 # API per aggiornamento configurazione da UI
 def on_update_config(ph_min: str = "", ph_max: str = "", ec_min: str = "", ec_max: str = "",
                      sensor_interval: str = "",
@@ -308,13 +330,14 @@ def on_update_config(ph_min: str = "", ph_max: str = "", ec_min: str = "", ec_ma
                      level_enabled: str = "", refill_distance_cm: str = "",
                      full_distance_cm: str = "", tank_empty_cm: str = "",
                      tank_full_cm: str = "", level_median_samples: str = "",
-                     ec_cal_v0: str = "", ec_cal_vref: str = "", ec_cal_ref_ms: str = ""):
+                     ec_cal_v0: str = "", ec_cal_vref: str = "", ec_cal_ref_ms: str = "",
+                     ec_cal_tcoef: str = ""):
     global PH_MIN, PH_MAX, EC_MIN, EC_MAX, interval
-    global IRRIGATION_SEC, MIXING_SEC, DOSING_SEC, RECIRCULATION_SEC, WATERING_HOURS
+    global IRRIGATION_SEC, MIXING_SEC, DOSING_SEC, RECIRCULATION_SEC
     global REFILL_TIMEOUT_SEC, DRAIN_WAIT_SEC
     global LEVEL_ENABLED, LEVEL_REFILL_CM, LEVEL_FULL_CM
     global LEVEL_TANK_EMPTY_CM, LEVEL_TANK_FULL_CM, LEVEL_MEDIAN_SAMPLES
-    global EC_CAL_V0, EC_CAL_VREF, EC_CAL_REF_MS
+    global EC_CAL_V0, EC_CAL_VREF, EC_CAL_REF_MS, EC_CAL_TCOEF
     try:
         # audit H2: le soglie/timing globali si leggono nel main_loop sotto
         # _fsm_lock (need_dosing/start_dosing). Muta l'intero gruppo sotto lo
@@ -323,61 +346,80 @@ def on_update_config(ph_min: str = "", ph_max: str = "", ec_min: str = "", ec_ma
         # save_config su disco resta FUORI dal lock. I return di validazione
         # rilasciano il lock tramite il context manager.
         with _fsm_lock:
-            if ph_min: PH_MIN = float(ph_min)
-            if ph_max: PH_MAX = float(ph_max)
-            if ec_min: EC_MIN = float(ec_min)
-            if ec_max: EC_MAX = float(ec_max)
-            # Upper bound oltre al lower bound: evita valori assurdi dalla UI e
-            # garantisce il contratto col failsafe watchdog MCU (heartbeat
-            # get_sensor_data ogni `interval` ≤ 120s < FAILSAFE_TIMEOUT_MS 180s).
-            if sensor_interval: interval = max(5, min(int(sensor_interval), 120))
-            if irrigation_sec:   IRRIGATION_SEC   = max(10, min(int(irrigation_sec), 1800))
-            if mixing_sec:       MIXING_SEC       = max(10, min(int(mixing_sec), 1800))
-            if dosing_sec:       DOSING_SEC       = max(1,  min(int(dosing_sec), 120))
-            if recirculation_sec: RECIRCULATION_SEC = max(10, min(int(recirculation_sec), 1800))
-            if refill_timeout_sec: REFILL_TIMEOUT_SEC = max(10, min(int(refill_timeout_sec), 1800))
-            if drain_wait_sec:    DRAIN_WAIT_SEC    = max(10, min(int(drain_wait_sec), 3600))
+            # Parsing e validazione di TUTTO prima di mutare qualsiasi globale:
+            # prima soglie e timing venivano scritti subito e un errore di
+            # validazione più sotto (es. calibrazione EC) lasciava in memoria un
+            # set parziale, attivo ma mai salvato né propagato al PID.
+            new_ph_min = _num(ph_min, PH_MIN)
+            new_ph_max = _num(ph_max, PH_MAX)
+            new_ec_min = _num(ec_min, EC_MIN)
+            new_ec_max = _num(ec_max, EC_MAX)
+            # min >= max faceva scattare need_dosing() a ogni ciclo.
+            if not new_ph_min < new_ph_max:
+                return {"status": "error", "message": "ph_min deve essere < ph_max"}
+            if not new_ec_min < new_ec_max:
+                return {"status": "error", "message": "ec_min deve essere < ec_max"}
+
             # Calibrazione EC (2 punti). Valida che lo span tensione sia positivo.
-            if ec_cal_v0 != "" or ec_cal_vref != "" or ec_cal_ref_ms != "":
-                new_v0   = float(ec_cal_v0)     if ec_cal_v0     != "" else EC_CAL_V0
-                new_vref = float(ec_cal_vref)   if ec_cal_vref   != "" else EC_CAL_VREF
-                new_ref  = float(ec_cal_ref_ms) if ec_cal_ref_ms != "" else EC_CAL_REF_MS
-                if new_vref <= new_v0:
-                    return {"status": "error",
-                            "message": "ec_cal_vref deve essere > ec_cal_v0"}
-                if new_ref <= 0:
-                    return {"status": "error",
-                            "message": "ec_cal_ref_ms deve essere > 0"}
-                EC_CAL_V0, EC_CAL_VREF, EC_CAL_REF_MS = new_v0, new_vref, new_ref
-            if watering_hours:
-                parsed = sorted(set(
-                    int(h) for h in watering_hours.split(",")
-                    if h.strip().lstrip("-").isdigit() and 0 <= int(h.strip()) <= 23
-                ))
-                WATERING_HOURS[:] = parsed  # modifica in-place per mantenere il riferimento
+            new_v0   = _num(ec_cal_v0,     EC_CAL_V0)
+            new_vref = _num(ec_cal_vref,   EC_CAL_VREF)
+            new_ref  = _num(ec_cal_ref_ms, EC_CAL_REF_MS)
+            if new_vref <= new_v0:
+                return {"status": "error",
+                        "message": "ec_cal_vref deve essere > ec_cal_v0"}
+            if new_ref <= 0:
+                return {"status": "error",
+                        "message": "ec_cal_ref_ms deve essere > 0"}
+            new_tc = _num(ec_cal_tcoef, EC_CAL_TCOEF)
+            # 0 = compensazione spenta. Il limite superiore evita che un refuso
+            # (0.2 invece di 0.02) faccia esplodere il denominatore a bassa temperatura.
+            if not (0.0 <= new_tc <= 0.05):
+                return {"status": "error",
+                        "message": "ec_cal_tcoef fuori range: atteso 0 (spento) … 0.05 /°C"}
 
             # --- Sensore livello a ultrasuoni ---
-            # Valida PRIMA di mutare lo stato globale: su errore si esce senza
-            # lasciare il config in uno stato parziale. La distanza CRESCE quando
-            # la vasca si svuota → refill > pieno, vuota > piena.
-            new_refill = float(refill_distance_cm) if refill_distance_cm else LEVEL_REFILL_CM
-            new_full   = float(full_distance_cm)   if full_distance_cm   else LEVEL_FULL_CM
-            new_empty  = float(tank_empty_cm)      if tank_empty_cm      else LEVEL_TANK_EMPTY_CM
-            new_tfull  = float(tank_full_cm)       if tank_full_cm       else LEVEL_TANK_FULL_CM
+            # La distanza CRESCE quando la vasca si svuota → refill > pieno, vuota > piena.
+            new_refill = _num(refill_distance_cm, LEVEL_REFILL_CM)
+            new_full   = _num(full_distance_cm,   LEVEL_FULL_CM)
+            new_empty  = _num(tank_empty_cm,      LEVEL_TANK_EMPTY_CM)
+            new_tfull  = _num(tank_full_cm,       LEVEL_TANK_FULL_CM)
             if new_refill <= new_full:
                 return {"status": "error",
                         "message": "refill_distance_cm deve essere > full_distance_cm"}
             if new_empty <= new_tfull:
                 return {"status": "error",
                         "message": "tank_empty_cm deve essere > tank_full_cm"}
+
+            # Upper bound oltre al lower bound: evita valori assurdi dalla UI e
+            # garantisce il contratto col failsafe watchdog MCU (heartbeat
+            # get_sensor_data ogni `interval` ≤ 120s < FAILSAFE_TIMEOUT_MS 180s).
+            new_interval = max(5, min(int(sensor_interval), 120)) if sensor_interval else interval
+            new_irr  = max(10, min(int(irrigation_sec), 1800))    if irrigation_sec    else IRRIGATION_SEC
+            new_mix  = max(10, min(int(mixing_sec), 1800))        if mixing_sec        else MIXING_SEC
+            new_dose = max(1,  min(int(dosing_sec), 120))         if dosing_sec        else DOSING_SEC
+            new_rec  = max(10, min(int(recirculation_sec), 1800)) if recirculation_sec else RECIRCULATION_SEC
+            new_rto  = max(10, min(int(refill_timeout_sec), 1800)) if refill_timeout_sec else REFILL_TIMEOUT_SEC
+            new_drain = max(10, min(int(drain_wait_sec), 3600))   if drain_wait_sec    else DRAIN_WAIT_SEC
+            new_median = max(1, int(level_median_samples)) if level_median_samples else LEVEL_MEDIAN_SAMPLES
+
+            # Validazione superata: da qui in poi solo assegnazioni.
+            PH_MIN, PH_MAX, EC_MIN, EC_MAX = new_ph_min, new_ph_max, new_ec_min, new_ec_max
+            EC_CAL_V0, EC_CAL_VREF, EC_CAL_REF_MS, EC_CAL_TCOEF = new_v0, new_vref, new_ref, new_tc
+            interval, IRRIGATION_SEC, MIXING_SEC, DOSING_SEC = new_interval, new_irr, new_mix, new_dose
+            RECIRCULATION_SEC, REFILL_TIMEOUT_SEC, DRAIN_WAIT_SEC = new_rec, new_rto, new_drain
+            if watering_hours:
+                parsed = sorted(set(
+                    int(h) for h in watering_hours.split(",")
+                    if h.strip().lstrip("-").isdigit() and 0 <= int(h.strip()) <= 23
+                ))
+                WATERING_HOURS[:] = parsed  # modifica in-place per mantenere il riferimento
             LEVEL_REFILL_CM     = new_refill
             LEVEL_FULL_CM       = new_full
             LEVEL_TANK_EMPTY_CM = new_empty
             LEVEL_TANK_FULL_CM  = new_tfull
             if level_enabled != "":
                 LEVEL_ENABLED = level_enabled.strip().lower() in ("1", "true", "on", "yes")
-            if level_median_samples:
-                LEVEL_MEDIAN_SAMPLES = max(1, int(level_median_samples))
+            LEVEL_MEDIAN_SAMPLES = new_median
 
             # Persisti su config.json
             CFG["thresholds"]["ph_min"] = PH_MIN
@@ -403,6 +445,7 @@ def on_update_config(ph_min: str = "", ph_max: str = "", ec_min: str = "", ec_ma
             CFG["ec_calibration"]["voltage_zero"] = EC_CAL_V0
             CFG["ec_calibration"]["voltage_ref"]  = EC_CAL_VREF
             CFG["ec_calibration"]["ec_ref_ms"]    = EC_CAL_REF_MS
+            CFG["ec_calibration"]["temp_coeff"]   = EC_CAL_TCOEF
             # Fase 2: il setpoint PID dipende da min/max soglie → aggiorna live
             try:
                 pid_controller.update_setpoints(PH_MIN, PH_MAX, EC_MIN, EC_MAX)
@@ -429,6 +472,7 @@ MANUAL_DOSE_SEC = CFG["timings"]["manual_dose_sec"]
 MANUAL_DOSE_COOLDOWN = CFG["timings"]["manual_dose_cooldown"]
 _last_manual_dose_ts = 0
 _manual_op_until = 0.0  # deadline: finche' now_ts()<questo una pompa manuale e' attiva -> main_loop NON avvia cicli automatici
+_manual_op_gen = 0      # incrementato da stop_all: i thread manuali col gen vecchio si fermano
 
 def _get_latest_sensors():
     """Legge sensori correnti per verifica safety."""
@@ -515,6 +559,7 @@ def on_manual_dose(pump: str, duration: str = ""):
         # _manual_op_until è attivo; il thread _stop_manual_dose guiderà
         # DOSING→MIXING→IDLE.
         _manual_op_until = time.time() + dose_sec + 2.0
+        gen = _manual_op_gen           # cambia se arriva stop_all mentre il thread dorme
         _dose_pid_kind = None          # dose manuale: nessun PID supervisor
         _dose_active_sec = dose_sec    # countdown DOSING corretto in UI
         enter_state(State.DOSING)
@@ -585,6 +630,9 @@ def on_manual_dose(pump: str, duration: str = ""):
         # audit C2: guard rinnovato sotto _fsm_lock (vedi nota sopra).
         try:
             with _fsm_lock:
+                if _manual_op_gen != gen:
+                    print("[MANUAL] stop_all durante la dose: niente MIX")
+                    return
                 _manual_op_until = time.time() + MIXING_SEC + 10.0
                 bridge.call("start_recirculation")
                 set_pump("recirculation", True)
@@ -599,6 +647,9 @@ def on_manual_dose(pump: str, duration: str = ""):
         # eseguita così lo stato non resta bloccato su MIXING).
         try:
             with _fsm_lock:
+                if _manual_op_gen != gen:
+                    print("[MANUAL] stop_all durante il MIX: stato già gestito dallo stop")
+                    return
                 bridge.call("stop_recirculation")
                 set_pump("recirculation", False)
                 _dose_label = None
@@ -620,11 +671,12 @@ def on_manual_dose(pump: str, duration: str = ""):
             try:
                 db.write_sample("dosing_ph_after", float(after["ph"]), ts_end)
                 db.write_sample("dosing_ec_after", float(after["ec"]), ts_end)
-                print(f"[MANUAL] ciclo: pH {ph_before:.2f}→{after['ph']:.2f}, EC {ec_before:.3f}→{after['ec']:.3f}")
-                dose_log.record(ts_end, ph_before, after["ph"],
-                                ec_before, after["ec"], source="manual")
             except Exception as e:
                 print(f"[DB] manual dose after write fail: {e}")
+            print(f"[MANUAL] ciclo: pH {ph_before:.2f}→{after['ph']:.2f}, EC {ec_before:.3f}→{after['ec']:.3f}")
+            dose_log.record(ts_end, ph_before, after["ph"],
+                            ec_before, after["ec"], source="manual",
+                            pump=pump, ml=_manual_ml_dispensed)
         else:
             try:
                 db.write_sample("dosing_ph_after", float('nan'), ts_end)
@@ -1153,13 +1205,17 @@ def on_liquids_pump_test(pump: str, duration: str = "5"):
 
     def _stop_pump_test():
         time.sleep(dur)
-        with _fsm_lock:
-            if pump == "ph_down":
-                bridge.call("ph_down_off")
-                set_pump("ph_down", False)
-            else:
-                bridge.call("nutrients_off")
-                set_pump("nutrients", False)
+        # Senza try un errore RPC uccideva il thread in silenzio: pompa accesa
+        # fino al failsafe MCU (che non scatta, il main_loop continua a chiamare).
+        try:
+            with _fsm_lock:
+                bridge.call("ph_down_off" if pump == "ph_down" else "nutrients_off")
+                set_pump(pump, False)
+        except Exception as e:
+            print(f"[PUMP_TEST] stop {pump} fallito: {e} — ritento con stop_all_dosing")
+            with _fsm_lock:
+                stop_all_dosing()
+                set_pump(pump, False)
         print(f"[PUMP_TEST] {pump} OFF dopo {dur}s")
         try:
             ui.send_message("pump_test_done", {"pump": pump, "duration_sec": dur})
@@ -1230,9 +1286,12 @@ ui.expose_api("GET",  "/api/liquids/tank",                                  on_l
 #       "anomaly": {"anomaly": false, "today_ml": 19.0, "z_score": 0.12, ...} }
 #
 #   GET /api/liquids/efficacy/ph_down/30
-#   → { "bottle_id": "ph_down", "samples": 14, "delta_avg": -0.18,
-#       "ml_avg": 4.2, "k_per_ml": -0.042, "k_per_ml_sigma": 0.011,
-#       "cycles": [{"ts": ..., "before": 6.85, "after": 6.62, "delta": -0.23, "k_per_ml": -0.054}, ...] }
+#   → { "bottle_id": "ph_down", "samples": 14, "samples_unattributed": 3,
+#       "delta_avg": -0.18, "ml_avg": 4.2, "k_per_ml": 0.042, "k_per_ml_sigma": 0.011,
+#       "cycles": [{"ts": ..., "before": 6.85, "after": 6.62, "delta": -0.23,
+#                   "ml": 4.3, "k_per_ml": 0.054}, ...] }
+#     (k_per_ml positivo = la dose sposta il valore nella direzione voluta;
+#      solo cicli di questa pompa, da dose_log)
 #
 #   POST /api/pid/config   body JSON
 #   → { "pid_enabled": true,
@@ -1349,48 +1408,25 @@ def on_pid_config(request=None,
             fields["pid_enabled"] = _bool(pid_enabled)
         if ultra_conservative != "":
             fields["ultra_conservative"] = _bool(ultra_conservative)
+        # Stringhe grezze: update_config le converte al tipo del default e scarta
+        # quelle non valide. Prima int("2.5")/float("abc") qui → 500 non gestito.
         if max_lockout_noisy != "":
-            fields["max_lockout_noisy"] = int(max_lockout_noisy)
+            fields["max_lockout_noisy"] = max_lockout_noisy
         if max_ineffective_cycles != "":
-            fields["max_ineffective_cycles"] = int(max_ineffective_cycles)
-
-        # Parametri nested ph
-        ph_patch = {}
-        for fname, raw in (
-            ("kp", ph_kp), ("ki", ph_ki), ("kd", ph_kd),
-            ("deadband", ph_deadband),
-            ("dose_max_per_cycle_ml", ph_dose_max_per_cycle_ml),
-            ("dose_max_per_hour_ml", ph_dose_max_per_hour_ml),
+            fields["max_ineffective_cycles"] = max_ineffective_cycles
+        for kind, raws in (
+            ("ph", dict(kp=ph_kp, ki=ph_ki, kd=ph_kd, deadband=ph_deadband,
+                        dose_max_per_cycle_ml=ph_dose_max_per_cycle_ml,
+                        dose_max_per_hour_ml=ph_dose_max_per_hour_ml,
+                        dose_min_sec=ph_dose_min_sec, dose_max_sec=ph_dose_max_sec)),
+            ("ec", dict(kp=ec_kp, ki=ec_ki, kd=ec_kd, deadband=ec_deadband,
+                        dose_max_per_cycle_ml=ec_dose_max_per_cycle_ml,
+                        dose_max_per_hour_ml=ec_dose_max_per_hour_ml,
+                        dose_min_sec=ec_dose_min_sec, dose_max_sec=ec_dose_max_sec)),
         ):
-            if raw != "":
-                ph_patch[fname] = float(raw)
-        for fname, raw in (
-            ("dose_min_sec", ph_dose_min_sec),
-            ("dose_max_sec", ph_dose_max_sec),
-        ):
-            if raw != "":
-                ph_patch[fname] = int(raw)
-        if ph_patch:
-            fields["ph"] = ph_patch
-
-        # Parametri nested ec
-        ec_patch = {}
-        for fname, raw in (
-            ("kp", ec_kp), ("ki", ec_ki), ("kd", ec_kd),
-            ("deadband", ec_deadband),
-            ("dose_max_per_cycle_ml", ec_dose_max_per_cycle_ml),
-            ("dose_max_per_hour_ml", ec_dose_max_per_hour_ml),
-        ):
-            if raw != "":
-                ec_patch[fname] = float(raw)
-        for fname, raw in (
-            ("dose_min_sec", ec_dose_min_sec),
-            ("dose_max_sec", ec_dose_max_sec),
-        ):
-            if raw != "":
-                ec_patch[fname] = int(raw)
-        if ec_patch:
-            fields["ec"] = ec_patch
+            patch = {k: v for k, v in raws.items() if v != ""}
+            if patch:
+                fields[kind] = patch
 
     try:
         new_cfg = pid_controller.update_config(fields)
@@ -1456,12 +1492,23 @@ ui.expose_api("GET",  "/api/pid/reset",                              on_pid_rese
 ui.expose_api("POST", "/api/tank_irrigated/{liters}",                on_tank_irrigated)
 
 # Export CSV completo: sensori + FSM + dosaggi + ricariche unite per timestamp
+_EXPORT_AGGR_MIN = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "6h": 360}  # in ordine crescente
+
 def on_export_csv(days: str = "7", aggr: str = "5m"):
     try:
         d = max(1, min(int(days), 365))
         start = f"-{d}d"
-        if aggr not in {"1m", "5m", "15m", "1h", "6h"}:
+        if aggr not in _EXPORT_AGGR_MIN:
             aggr = "5m"
+        # limit=20000 per measure e il brick tronca i dati RECENTI senza errore
+        # (vedi CLAUDE.md): 3 mesi a 5m o 1 mese a 1m tornavano un CSV vuoto.
+        # Si sale di aggregazione finché la finestra ci sta.
+        for a, m in _EXPORT_AGGR_MIN.items():
+            if m >= _EXPORT_AGGR_MIN[aggr] and d * 1440 / m <= 20000:
+                if a != aggr:
+                    print(f"[CSV] {d}gg a {aggr} supera il limit: uso {a}")
+                aggr = a
+                break
 
         # Sensori aggregati (mean)
         sensors = {}
@@ -1542,10 +1589,15 @@ ui.expose_api("GET", "/api/export_csv/{days}/{aggr}",  on_export_csv)
 def on_set_time(year: str, month: str, day: str, hour: str, minute: str, second: str = "0"):
     try:
         y, mo, d, h, mi, s = int(year), int(month), int(day), int(hour), int(minute), int(second)
+        # Valida PRIMA dell'RPC: datetime() rifiuta 31/02 & co., e l'MCU scarta in
+        # silenzio anni fuori 2000-2099 — prima Python adottava comunque l'ora
+        # sbagliata e la FSM si fermava su "ORA NON VALIDA".
+        new_dt = datetime.datetime(y, mo, d, h, mi, s, tzinfo=tz)
+        if not 2025 <= y <= 2099:
+            return {"status": "error", "message": f"anno fuori range (2025-2099): {y}"}
         bridge.call("rtc_set_datetime", y, mo, d, h, mi, s)
         # fix bug #3: aggiorna time_manager immediatamente così la FSM vede il nuovo
         # orario al prossimo ciclo (senza aspettare RTC_SYNC_INTERVAL_SEC=60s)
-        new_dt = datetime.datetime(y, mo, d, h, mi, s, tzinfo=tz)
         time_manager._last_valid_dt = new_dt
         time_manager._last_valid_ts = time.time()
         time_manager._rtc_reliable  = True
@@ -1570,8 +1622,11 @@ def on_debug_time():
 
 ui.expose_api("GET", "/api/debug/time", on_debug_time)
 
-# Timezone (da config)
+# Timezone (da config). La stessa per time_manager, che aveva Europe/Rome
+# cablato: con un'altra timezone in config RTC e FSM parlavano due fusi diversi.
 tz = ZoneInfo(CFG.get("timezone", "Europe/Rome"))
+time_manager.tz = tz
+predictive_model.tz = tz
 
 # Libreria pH
 ensure_phdata_exists()
@@ -1598,6 +1653,7 @@ _EC_CAL = CFG.get("ec_calibration", {})
 EC_CAL_V0     = float(_EC_CAL.get("voltage_zero", 0.0))   # V a 0 mS/cm
 EC_CAL_VREF   = float(_EC_CAL.get("voltage_ref", 2.5))    # V a ec_ref_ms
 EC_CAL_REF_MS = float(_EC_CAL.get("ec_ref_ms", 1.5))      # mS/cm a voltage_ref
+EC_CAL_TCOEF  = float(_EC_CAL.get("temp_coeff", 0.020))   # 1/°C, 0 = nessuna compensazione
 
 # =========================
 # Sensore livello a ultrasuoni (SEAFRONT)
@@ -1669,9 +1725,26 @@ _app_start_ts = time.time()
 def ec_from_voltage(ec_v, temperature_c):
     """
     Conversione EC lineare a 2 punti, parametri da config (ec_calibration):
-      (EC_CAL_V0 → 0 mS/cm) e (EC_CAL_VREF → EC_CAL_REF_MS).
-    Calibrare misurando la tensione del sensore in soluzioni a EC nota.
-    NB: temperature_c non è ancora usata (manca compensazione termica EC).
+      (EC_CAL_V0 → 0 mS/cm) e (EC_CAL_VREF → EC_CAL_REF_MS),
+    seguita da compensazione termica a 25 °C.
+
+    **La conducibilità di una soluzione sale di circa il 2% per °C.** Senza
+    compensare, la lettura insegue il ciclo termico della vasca invece della
+    concentrazione: misurato sull'impianto il 12/09/2026 con 11 °C di escursione
+    giornaliera, `corr(EC, temperatura) = +0.83` e un'escursione EC di ±22% —
+    e il PID dosava nutrienti contro quel segnale.
+
+    Formula standard:  EC25 = EC_letta / (1 + k·(T − 25))
+
+    Due avvertenze che valgono più della formula:
+
+    1. **Cambia il significato di `ec_ms`.** Lo storico in DB è NON compensato,
+       i nuovi campioni lo sono: a 24 °C la differenza è ~2%, a 33 °C ~14%.
+       Soglie (`ec_min`/`ec_max`) e setpoint PID sono tarati sulle letture vecchie
+       e vanno ricontrollati, non ereditati.
+    2. **Presuppone calibrazione fatta a 25 °C.** Se le due soluzioni di
+       riferimento sono state misurate a un'altra temperatura resta un offset:
+       ricalibrare, o tarare `temp_coeff` sul posto.
     """
     if ec_v <= EC_CAL_V0:
         return 0.0
@@ -1681,6 +1754,19 @@ def ec_from_voltage(ec_v, temperature_c):
         return 0.0
 
     ec_ms = EC_CAL_REF_MS * (ec_v - EC_CAL_V0) / span_v
+
+    # Temperatura assente o implausibile (NTC scollegato → valori assurdi):
+    # meglio una lettura non compensata che una moltiplicata per spazzatura.
+    if EC_CAL_TCOEF and temperature_c is not None:
+        try:
+            t = float(temperature_c)
+        except (TypeError, ValueError):
+            t = None
+        if t is not None and 0.0 < t < 60.0:
+            denom = 1.0 + EC_CAL_TCOEF * (t - 25.0)
+            if denom > 0.1:          # guardia: coefficiente assurdo → niente divisione esplosiva
+                ec_ms = ec_ms / denom
+
     return round(ec_ms, 3)
 
 # =========================
@@ -1748,6 +1834,10 @@ FLOAT_DEBOUNCE_SAMPLES       = _T["float_debounce_samples"]
 MCU_HEALTH_TIMEOUT_SEC       = _T["mcu_health_timeout_sec"]
 
 last_dosing_ts = 0  # timestamp ultimo dosaggio
+# Pompa e ml del ciclo in corso, fissati a fine DOSING e letti a fine MIXING
+# per dose_log (dict: mutarlo non richiede `global`, come _refill).
+_dose_done = {"pump": None, "ml": None}
+_last_recirc_hour = None  # "YYYY-MM-DD HH" dell'ultimo ricircolo orario
 _dosing_attempts_since_irrigation = 0  # contatore dosaggi senza irrigazione
 _dose_ph_before = None  # pH letto all'ingresso in DOSING
 _dose_ec_before = None  # EC letto all'ingresso in DOSING
@@ -1789,14 +1879,17 @@ def set_pump(name, on):
     ui.send_message("pump_status", pump_status)
 
 def enter_state(new_state: State):
-    global state, state_start_ts, _dose_ph_before, _dose_ec_before, _pid_pending_queue
+    global state, state_start_ts, _dose_ph_before, _dose_ec_before
     ts_ms = int(datetime.datetime.now(tz).timestamp() * 1000)
-    # Se ciclo dosaggio pendente e nuova transizione non è DOSING→MIXING o MIXING→IDLE,
-    # scrivi after=NaN per mantenere allineamento before/after nelle serie.
-    if new_state not in (State.DOSING, State.MIXING, State.IDLE):
+    # Ciclo dosaggio pendente e uscita da DOSING/MIXING: scrivi after=NaN per
+    # mantenere allineate le serie before/after. IDLE incluso: la fine normale
+    # del MIXING azzera _dose_ph_before e la coda PRIMA di entrare in IDLE, quindi
+    # qui IDLE con ciclo aperto significa stop_all — prima il before restava
+    # appeso e veniva chiuso "abortito" dalla transizione successiva, ore dopo.
+    if _pid_pending_queue and new_state not in (State.DOSING, State.MIXING):
         _pid_pending_queue.clear()
         _save_pid_queue()  # BUG FIX #6: persisti dopo ogni mutazione della coda
-    if _dose_ph_before is not None and new_state not in (State.DOSING, State.MIXING, State.IDLE):
+    if _dose_ph_before is not None and new_state not in (State.DOSING, State.MIXING):
         try:
             db.write_sample("dosing_ph_after", float('nan'), ts_ms)
             db.write_sample("dosing_ec_after", float('nan'), ts_ms)
@@ -1842,6 +1935,24 @@ def _state_duration():
         State.IDLE:          None,
         State.ERROR:         None,
     }.get(state)
+
+def _sleep_budget():
+    """Secondi da dormire a fine ciclo: `interval`, accorciato alla prossima
+    scadenza della FSM. Le scadenze si controllano solo al risveglio: con
+    interval=30s una dose da 10s teneva la pompa accesa 30s (misurato in SIM,
+    23/09/2026) e una dose PID da 2s ne durava 30 — il cap per ciclo era finto."""
+    if now_ts() < _manual_op_until:
+        return interval          # il thread manuale guida le transizioni
+    if state == State.REFILLING:
+        phase = REFILL_PULSE_SEC if _refill["valve_open"] else REFILL_SETTLE_SEC
+        left = phase - (now_ts() - _refill["phase_ts"])
+    else:
+        dur = _state_duration()
+        if dur is None:
+            return interval
+        left = dur - elapsed_in_state()
+    # +0.1: i check della FSM sono "elapsed > durata", strettamente maggiore
+    return max(0.2, min(interval, left + 0.1))
 
 # Logica soglie per capire se serve dosaggio
 def need_dosing(ph_value, ec_ms) -> bool:
@@ -1926,6 +2037,8 @@ def stop_all_dosing():
 # =============================================================
 
 def _push_recent_reading(buf, value):
+    if not math.isfinite(value):
+        return  # un NaN nel buffer rendeva σ NaN per 3 cicli (e NaN nel JSON verso la UI)
     buf.append(float(value))
     if len(buf) > _PID_NOISE_BUFFER_SIZE:
         buf.pop(0)
@@ -2032,6 +2145,7 @@ def _start_pid_dose(kind, decision):
     else:
         bridge.call("ph_down_on")
         set_pump("ph_down", True)
+    pid_controller.commit_integral(kind)   # l'integrale avanza solo su dosi reali
     _dose_pid_kind = kind
     _dose_active_sec = dur_sec
     _dose_active_ml = dose_ml
@@ -2083,7 +2197,7 @@ def _load_pid_queue():
             _pid_pending_queue = data
             print(f"[PID][QUEUE] loaded {len(_pid_pending_queue)} pending items from disk")
         else:
-            print(f"[PID][QUEUE] invalid format, starting with empty queue")
+            print("[PID][QUEUE] invalid format, starting with empty queue")
             _pid_pending_queue = []
     except FileNotFoundError:
         pass  # nessun file = nessuna coda pendente
@@ -2094,7 +2208,6 @@ def _load_pid_queue():
 def _debounced_float(raw_ok: bool) -> bool:
     """Mantiene ultimi FLOAT_DEBOUNCE_SAMPLES letture. Torna stato stabile:
     OK solo se tutti OK, LOW solo se tutti LOW, altrimenti mantiene ultimo stabile."""
-    global _float_history
     _float_history.append(raw_ok)
     if len(_float_history) > FLOAT_DEBOUNCE_SAMPLES:
         _float_history.pop(0)
@@ -2108,7 +2221,7 @@ def _debounced_float(raw_ok: bool) -> bool:
 
 def main_loop():
     global last_dosing_ts, _dosing_attempts_since_irrigation, _error_ok_count
-    global _last_mcu_ok_ts, _mcu_healthy, _error_last_alert_ts
+    global _last_mcu_ok_ts, _mcu_healthy, _error_last_alert_ts, _last_recirc_hour
     global _dose_ph_before, _dose_ec_before, _pid_pending_queue
     # Fase 2: variabili dose corrente (PID o fallback soglie)
     global _dose_pid_kind, _dose_active_sec, _dose_active_ml
@@ -2150,6 +2263,8 @@ def main_loop():
             if not _mcu_healthy:
                 print("[MCU] Ripristinato: RPC torna a rispondere")
                 _mcu_healthy = True
+                # Senza questo la UI restava sul banner "MCU muto" fino al reload.
+                ui.send_message("mcu_status", {"healthy": True, "silence_sec": 0})
 
             # Atteso: [temp_c, ec_v, ph_mv, float_ok, level_cm]
             temp_c, ec_v, ph_mv, float_ok = [float(x) for x in data[:4]]
@@ -2171,7 +2286,7 @@ def main_loop():
             ultra_full = ultra_valid and level_cm <= LEVEL_FULL_CM
 
             # 1.a Temperatura (già calcolata in °C da Arduino)
-            temperature_c = temp_c if temp_c is not None else 25.0
+            temperature_c = temp_c
 
             # 1.b pH ed EC con la nuova temperatura
             ph_value = ph_sensor.read_PH(ph_mv, temperature_c)
@@ -2214,9 +2329,9 @@ def main_loop():
             # 3.b Aggiornamento OLED da Python (sensori già calcolati)
             oled_push_sensors(temperature_c, ph_value, ec_ms, float_ok_bool)
 
-            # 4. MACCHINA A STATI
+            # 4. MACCHINA A STATI (now_dt letto in cima al ciclo: una seconda
+            # get_current_time() qui costava un'RPC RTC in più ogni minuto)
             lvl_ok = float_ok_bool
-            now_dt = get_current_time()
 
             # Assestamento iniziale: legge sensori ma non attiva attuatori.
             # In SIM_MODE il settling è ridotto a 2s (nessun sensore reale da stabilizzare).
@@ -2250,7 +2365,7 @@ def main_loop():
                     pass
                 elif state == State.IDLE:
                     lcd_show_status(0)
-                    _manual_busy = now_ts() < _manual_op_until
+                    # (niente guard _manual_op_until qui: il ramo sopra l'ha già escluso)
 
                     # Verifica se è ora di irrigare
                     _irrigation_due = False
@@ -2262,7 +2377,7 @@ def main_loop():
                     # a) Controllo livello → REFILLING
                     #    Avvia se il galleggiante è LOW (safety) OPPURE l'ultrasuoni
                     #    misura distanza >= soglia_basso (livello primario, se valido).
-                    if not _manual_busy and ((not lvl_ok) or ultra_low):
+                    if (not lvl_ok) or ultra_low:
                         _why = "galleggiante LOW" if not lvl_ok else f"ultrasuoni {level_cm:.1f}cm >= {LEVEL_REFILL_CM:.0f}cm"
                         print(f"[FSM] IDLE: livello basso ({_why}) → REFILLING")
                         bridge.call("refill_on")
@@ -2281,7 +2396,7 @@ def main_loop():
                     #    senza risposta del pH, poi tutte insieme: 6.45 → 3.65.
                     #    Bloccare qui NON ferma l'irrigazione: la catena elif prosegue
                     #    al ramo (c), che irriga e azzera il contatore.
-                    elif not _manual_busy and need_dosing(ph_value, ec_ms) and (now_ts() - last_dosing_ts > DOSING_COOLDOWN_SEC) \
+                    elif need_dosing(ph_value, ec_ms) and (now_ts() - last_dosing_ts > DOSING_COOLDOWN_SEC) \
                             and _dosing_attempts_since_irrigation < MAX_DOSING_BEFORE_IRRIGATION:
                         print(f"[FSM] IDLE: serve DOSING (tentativo {_dosing_attempts_since_irrigation + 1}/{MAX_DOSING_BEFORE_IRRIGATION})")
                         _dose_ph_before = float(ph_value)
@@ -2343,7 +2458,7 @@ def main_loop():
                             _dose_ec_before = None
 
                     # c) Irrigazione oraria (anche forzata dopo troppi dosaggi)
-                    elif not _manual_busy and _irrigation_due:
+                    elif _irrigation_due:
                         if _dosing_attempts_since_irrigation >= MAX_DOSING_BEFORE_IRRIGATION:
                             print(f"[AUTO] Irrigazione FORZATA dopo {_dosing_attempts_since_irrigation} dosaggi senza successo (pH={ph_value:.2f}, EC={ec_ms:.3f})")
                         else:
@@ -2355,8 +2470,14 @@ def main_loop():
                         enter_state(State.IRRIGATING)
                         lcd_show_status(1)
 
-                    # d) Ricircolo orario
-                    elif not _manual_busy and now_dt.minute == 0 and now_dt.second < 30:
+                    # d) Ricircolo orario. Prima: "minute == 0 and second < 30", una
+                    #    finestra di 30s campionata ogni ~interval+RPC → saltava
+                    #    ogni volta che il ciclo la scavalcava (sempre, con
+                    #    interval ≥ 30 e un ciclo lento). Ora: una volta per ora
+                    #    nei primi 5 minuti. Se a xx:00 era in corso altro (dose →
+                    #    mix = già ricircolo) oltre i 5 minuti si salta, come prima.
+                    elif now_dt.minute < 5 and _last_recirc_hour != now_dt.strftime("%Y-%m-%d %H"):
+                        _last_recirc_hour = now_dt.strftime("%Y-%m-%d %H")
                         print("[FSM] IDLE: ricircolo orario → RECIRCULATING")
                         bridge.call("start_recirculation")
                         set_pump("recirculation", True)
@@ -2445,16 +2566,21 @@ def main_loop():
                         elif pump_status.get("nutrients"):
                             _active_dose_pump = "nutrients"
                         stop_all_dosing()
+                        # Tempo di pompa REALE (la pompa si accende subito prima di
+                        # enter_state): è quello che è uscito dalla bottiglia.
+                        _pump_on_sec = round(elapsed_in_state(), 1)
                         set_pump("ph_down", False)
                         set_pump("nutrients", False)
                         last_dosing_ts = now_ts()
                         # Registra consumo (decrementa livello bottiglia)
+                        _dose_done.update(pump=_active_dose_pump, ml=None)
                         if _active_dose_pump is not None:
                             try:
                                 disp = liquids_manager.register_dose(
-                                    _active_dose_pump, _active_dose_sec, source="auto"
+                                    _active_dose_pump, _pump_on_sec, source="auto"
                                 )
                                 if disp is not None:
+                                    _dose_done["ml"] = disp.get("ml_dispensed")
                                     ui.send_message("liquids_update", disp)
                             except Exception as e:
                                 print(f"[LIQUIDS] register_dose auto fail: {e}")
@@ -2479,11 +2605,14 @@ def main_loop():
                             try:
                                 db.write_sample("dosing_ph_after", float(ph_value), ts)
                                 db.write_sample("dosing_ec_after", float(ec_ms), ts)
-                                print(f"[DOSING] ciclo: pH {_dose_ph_before:.2f}→{ph_value:.2f}, EC {_dose_ec_before:.3f}→{ec_ms:.3f}")
-                                dose_log.record(ts, _dose_ph_before, ph_value,
-                                                _dose_ec_before, ec_ms, source="auto")
                             except Exception as e:
                                 print(f"[DB] dosing_after write fail: {e}")
+                            # Fuori dal try del DB: un write fallito non deve
+                            # perdere il ciclo dal log che serve /api/dosaggio.
+                            print(f"[DOSING] ciclo: pH {_dose_ph_before:.2f}→{ph_value:.2f}, EC {_dose_ec_before:.3f}→{ec_ms:.3f}")
+                            dose_log.record(ts, _dose_ph_before, ph_value,
+                                            _dose_ec_before, ec_ms, source="auto",
+                                            pump=_dose_done["pump"], ml=_dose_done["ml"])
                             # Fase 2: PID effectiveness supervisor (sezione G #11/#12).
                             # Gira anche per le dosi a soglia classica (_dose_pid_kind
                             # None): erano l'unico percorso senza alcun controllo di
@@ -2591,7 +2720,10 @@ def main_loop():
                         try:
                             ui.send_message("alert", {
                                 "kind": "fsm_error",
-                                "message": "Refill fallito: livello vasca basso, intervento richiesto",
+                                # Stesso testo del tooltip dell'header (motivo reale
+                                # dell'ERROR), non una frase fissa sul rabbocco.
+                                "message": _error_info["full"] or _error_info["short"]
+                                           or "Impianto in ERROR: intervento richiesto",
                             })
                         except Exception:
                             pass
@@ -2631,8 +2763,8 @@ def main_loop():
             time.sleep(wait_sec)
             continue
 
-        # 5. intervallo letture sensori
-        time.sleep(interval)
+        # 5. intervallo letture sensori (accorciato alla prossima scadenza FSM)
+        time.sleep(_sleep_budget())
 
 # =========================
 # Entry point App Lab
