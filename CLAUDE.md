@@ -140,6 +140,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json)
 │   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
 │   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json); pump + ml per ciclo → fonte di predictive_model.dose_efficacy()
+│   ├── static_cache.py       — middleware ASGI sulla FastAPI del brick web_ui (`ui.app`): gzip + Cache-Control sugli asset (il brick li serve no-store); no-op in SIM
 │   ├── litime_battery.py     — LiTime battery state: snapshot() reads config/battery_state.json (+ frame parser, SIM writer) → /api/system_status battery card
 │   ├── litime_host_read.py   — one-shot BLE reader run ON THE HOST via cron (container has no D-Bus); writes config/battery_state.json
 │   ├── DFRobot_PH.py         — vendored pH sensor driver

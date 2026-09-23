@@ -220,6 +220,7 @@ Tutte le rotte esposte da `python/main.py` via `ui.expose_api(...)`. Tenere ques
 |---|---|---|
 | GET | `/api/command/{cmd}` | Comandi manuali (`start_irrigation`, `stop_all`, ecc.) |
 | GET | `/api/manual_dose/{pump}` `/{duration?}` | Dosaggio manuale (safety + cooldown) |
+| POST | `/api/pump_test/{pump}/{duration}` | Test di un attuatore (`irrigation`, `ph_down`, `nutrients`, `recirculation`, `refill`), 1–60 s, solo da IDLE, spegnimento automatico |
 | GET | `/api/error_reset` | Forza uscita da `ERROR` → `IDLE` |
 
 **Configurazione**
@@ -246,7 +247,7 @@ Tutte le rotte esposte da `python/main.py` via `ui.expose_api(...)`. Tenere ques
 | GET | `/api/liquids` | Snapshot bottiglie: composizione, livello, autonomia stimata |
 | POST | `/api/liquids/config/{bottle_id}` | Configura bottiglia (volume, prodotto, diluizione) |
 | POST | `/api/liquids/refill/{bottle_id}` | Ricarica bottiglia: aggiorna livello inventario + logga evento |
-| POST | `/api/liquids/pump_test/{pump}/{duration}` | Test pompa peristaltica |
+| POST | `/api/liquids/pump_test/{pump}/{duration}` | Alias di `/api/pump_test` (calibrazione portata pompe dosatrici) |
 | POST | `/api/liquids/pump_calibrate/{pump}/{duration}/{measured_ml}` | Calibrazione portata pompa |
 | GET | `/api/liquids/tank` | Stato vasca (volume, calibrazione) |
 | POST | `/api/tank_irrigated/{liters}` | Registra litri irrigati (consumo vasca) |

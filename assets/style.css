@@ -308,6 +308,8 @@ body {
 .btn-page:focus-visible,
 .btn-range:focus-visible,
 .btn-aggr:focus-visible,
+.btn-test-dur:focus-visible,
+.btn-pump-test:focus-visible,
 .btn-dose:focus-visible,
 .hour-chip:focus-visible {
     outline: 2px solid var(--accent);
@@ -569,6 +571,17 @@ body {
     font-family: 'Roboto Mono', monospace;
     letter-spacing: 0.3px;
 }
+
+/* Freschezza del valore: testo sempre presente, il colore rinforza soltanto */
+.kpi-age {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+}
+.kpi-age.kpi-age-stale { color: var(--state-warn); font-weight: 600; }
+.kpi-card.kpi-stale .kpi-value,
+.kpi-card.kpi-stale .kpi-bool-pill { opacity: 0.45; }
 
 /* FIX 04 — stato binario (galleggiante): pill dedicata, niente valore gigante. */
 .kpi-card-bool .kpi-value-row { margin-top: 2px; }
@@ -1096,7 +1109,7 @@ body {
     min-width: 90px;
     font-size: 13px;
 }
-.btn-range, .btn-aggr {
+.btn-range, .btn-aggr, .btn-test-dur, .btn-pump-test {
     background: transparent;
     border: 1px solid var(--border-card);
     color: var(--text-primary);
@@ -1107,11 +1120,11 @@ body {
     font-family: inherit;
     transition: background 0.15s, border-color 0.15s;
 }
-.btn-range:hover, .btn-aggr:hover {
+.btn-range:hover, .btn-aggr:hover, .btn-test-dur:hover, .btn-pump-test:hover:not(:disabled) {
     background: var(--accent-glow);
     border-color: var(--accent);
 }
-.btn-range.active, .btn-aggr.active {
+.btn-range.active, .btn-aggr.active, .btn-test-dur.active {
     background: var(--accent);
     color: var(--text-on-color);
     border-color: var(--accent);
@@ -2179,6 +2192,29 @@ body {
     color: var(--text-muted);
     margin: 0 0 6px;
 }
+
+/* ── Test attuatori (tab System) ───────────────────────────────── */
+.pump-test-list { display: flex; flex-direction: column; }
+.pump-test-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border-card);
+}
+.pump-test-row:last-child { border-bottom: none; }
+.pump-test-name { flex: 1; font-size: 13px; }
+/* Stato come testo ON/OFF, il colore rinforza soltanto (PRODUCT.md principio 4) */
+.pump-test-state {
+    font-family: 'Roboto Mono', monospace;
+    font-size: 12px;
+    min-width: 3ch;
+    color: var(--text-muted);
+}
+.pump-test-state.on { color: var(--state-neutral); font-weight: 700; }
+.btn-pump-test:disabled { opacity: 0.45; cursor: not-allowed; }
+.pump-test-status { font-size: 12px; color: var(--text-muted); margin: 8px 0 0; min-height: 1.4em; }
+.pump-test-status.err { color: var(--state-danger); }
 
 /* ── Toast notifica salvataggio ────────────────────────────────── */
 .cfg-toast {

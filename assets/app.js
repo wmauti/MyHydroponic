@@ -41,6 +41,9 @@ const KPI_ALERTS = {
 
 /* ---------- PUMP NAMES ---------- */
 const PUMP_NAMES = ['irrigation', 'ph_down', 'nutrients', 'recirculation', 'refill'];
+// Stesse etichette della barra pompe in index.html
+const PUMP_LABELS = { irrigation: 'Irrigazione', ph_down: 'pH Down', nutrients: 'Nutrienti',
+                      recirculation: 'Ricircolo', refill: 'Refill' };
 
 /* ---------- TAB CONFIG ---------- */
 const TABS = [
@@ -82,8 +85,11 @@ Object.values(FSM_STATES).forEach(v => { FSM_STATES_BY_NAME[v.name] = v; });
 const charts = {};
 
 /* ---------- KPI STATE ---------- */
+// seenAt: Date.now() all'arrivo del valore (orologio del browser, non il ts della
+// board: i due orologi possono differire).
 const kpiState = {};
-KPI_SENSORS.forEach(k => { kpiState[k] = { current: null, prev: null, history: [] }; });
+KPI_SENSORS.forEach(k => { kpiState[k] = { current: null, prev: null, history: [], seenAt: null }; });
+let _sensorInterval = 30;   // s, da system_status: soglia "dato vecchio" sulle KPI
 
 /* ---------- STATE TIMER ---------- */
 let _stateStartTs    = null;   // Date.now() al momento dell'ingresso nello stato
@@ -158,6 +164,7 @@ document.addEventListener('DOMContentLoaded', () => {
     buildKPICards();
     buildTabs();
     buildTabContents();
+    bindPumpTest();
     initSocketIO();
     initSystemInfo();
     prefetchCurrentSensors();   // popola le KPI subito, senza aspettare il primo Socket.IO
@@ -203,6 +210,7 @@ function buildKPICards() {
                     <span class="kpi-bool-pill" id="kpi-${key}-pill"><span class="pump-led"></span><span id="kpi-${key}-value">--</span></span>
                 </div>
                 <div class="kpi-range" id="kpi-${key}-range">sicurezza livello minimo</div>
+                <div class="kpi-age" id="kpi-${key}-age"></div>
             `;
         } else {
             card.className = 'kpi-card';
@@ -214,6 +222,7 @@ function buildKPICards() {
                     <span class="kpi-trend" id="kpi-${key}-trend"></span>
                 </div>
                 <div class="kpi-range" id="kpi-${key}-range">min -- / max --</div>
+                <div class="kpi-age" id="kpi-${key}-age"></div>
             `;
         }
         row.appendChild(card);
@@ -975,16 +984,24 @@ function initSystemInfo() {
     // vengono popolati solo all'ingresso del tab (switchTab → loadSystemStatus);
     // la striscia di stato (uptime, elapsed, ...) è aggiornata da reconcile.
     setInterval(reconcileSystemState, 7000);
+    setInterval(tickKpiAge, 1000);
+    // Rientrando nella scheda: riallinea subito invece di aspettare il prossimo tick
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) { reconcileSystemState(); tickKpiAge(); }
+    });
 }
 
 /* Refresh leggero della sola sezione "stato": header FSM, barra pompe, pulsanti
    azione e timer. Unica fonte = /api/system_status (stessa variabile `state` e
    stesso `pump_status` del backend), così i tre indicatori non divergono mai. */
 async function reconcileSystemState() {
+    if (document.hidden) return;   // scheda in background: si riallinea al rientro
     try {
         const resp = await fetch(`http://${window.location.host}/api/system_status`);
         if (!resp.ok) return;
         const data = await resp.json();
+        if (data.manual_cooldown_sec != null) _manualCooldownUntil = Date.now() + data.manual_cooldown_sec * 1000;
+        if (data.sensor_interval) _sensorInterval = data.sensor_interval;
         if (data.state) {
             const statusEl = document.getElementById('system-status');
             if (statusEl) {
@@ -1075,6 +1092,7 @@ function updateKPI(key, msg) {
     const state = kpiState[key];
     state.prev = state.current;
     state.current = msg.value;
+    state.seenAt = Date.now();
     state.history.push({ value: msg.value, ts: msg.ts });
 
     // Keep only last 60 min
@@ -1115,6 +1133,27 @@ function updateKPI(key, msg) {
             card.classList.toggle('kpi-alert', outOfRange);
         }
     }
+}
+
+/* Freschezza dei valori KPI (PRODUCT.md: ogni numero porta la sua freschezza).
+   Se il bridge si pianta la board continua a rispondere ma le letture si
+   fermano: senza questo le card mostravano l'ultimo pH come se fosse attuale.
+   Vecchio = più di 2,5 letture perse. */
+function tickKpiAge() {
+    if (document.hidden) return;
+    const now = Date.now();
+    KPI_SENSORS.forEach(key => {
+        const seen = kpiState[key].seenAt;
+        const ageEl = document.getElementById(`kpi-${key}-age`);
+        const card  = document.getElementById(`kpi-${key}`);
+        if (!ageEl || seen == null) return;
+        const s = (now - seen) / 1000;
+        const txt = s < 60 ? `${Math.floor(s)} s fa` : `${Math.floor(s / 60)} min fa`;
+        const stale = s > 2.5 * _sensorInterval;
+        ageEl.textContent = stale ? `⚠ non aggiornato · ${txt}` : `aggiornato ${txt}`;
+        ageEl.classList.toggle('kpi-age-stale', stale);
+        if (card) card.classList.toggle('kpi-stale', stale);
+    });
 }
 
 /* ================================================================
@@ -1413,6 +1452,25 @@ function buildSettingsHTML() {
                 </div>
             </div>
 
+            <!-- test attuatori: uno alla volta, spegnimento automatico -->
+            <div class="settings-section">
+                <h3>Test attuatori</h3>
+                <p class="setting-hint">Accende un attuatore per la durata scelta e lo spegne da solo. Solo a impianto fermo (IDLE); STOP ALL interrompe il test.</p>
+                <div class="export-range-row">
+                    <span class="export-label">Durata:</span>
+                    ${[3, 5, 10, 30].map(s => `<button class="btn-test-dur${s === 5 ? ' active' : ''}" data-sec="${s}">${s} s</button>`).join('')}
+                </div>
+                <div class="pump-test-list">
+                    ${PUMP_NAMES.map(p => `
+                    <div class="pump-test-row">
+                        <span class="pump-test-name">${PUMP_LABELS[p]}</span>
+                        <span class="pump-test-state" id="ptest-${p}">OFF</span>
+                        <button class="btn-pump-test" data-pump="${p}">Test</button>
+                    </div>`).join('')}
+                </div>
+                <p class="pump-test-status" id="ptest-status" role="status" aria-live="polite"></p>
+            </div>
+
         <!-- FSM HISTORY — inside config grid, full width -->
         <div class="settings-history-section">
             <div class="settings-history-header">
@@ -1697,6 +1755,70 @@ async function exportFullCSV() {
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = orig; }
     }
+}
+
+/* ================================================================
+ *  TEST ATTUATORI (tab System)
+ * ================================================================ */
+
+let _pumpTestSec  = 5;
+let _pumpTestBusy = false;   // un test alla volta (il backend li rifiuta comunque)
+let _pumpTestTimer = null;   // fine test lato UI; STOP ALL lo anticipa (endPumpTest)
+let _lastFsmState = null;    // aggiornato da updateActionButtons
+
+function bindPumpTest() {
+    document.querySelectorAll('.btn-test-dur').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('.btn-test-dur').forEach(x => x.classList.remove('active'));
+            b.classList.add('active');
+            _pumpTestSec = parseInt(b.dataset.sec);
+        };
+    });
+    document.querySelectorAll('.btn-pump-test').forEach(b => {
+        b.onclick = () => runPumpTest(b.dataset.pump);
+    });
+}
+
+function setPumpTestButtons() {
+    const enabled = _lastFsmState === 'IDLE' && !_pumpTestBusy;
+    document.querySelectorAll('.btn-pump-test').forEach(b => {
+        b.disabled = !enabled;
+        b.title = enabled ? '' : (_pumpTestBusy ? 'Test in corso' : 'Solo a impianto fermo (IDLE)');
+    });
+}
+
+async function runPumpTest(pump) {
+    const label = PUMP_LABELS[pump];
+    const st = document.getElementById('ptest-status');
+    const setStatus = (text, isErr) => {
+        if (!st) return;
+        st.textContent = text;
+        st.className = 'pump-test-status' + (isErr ? ' err' : '');
+    };
+    // Le dosatrici mandano acido e nutrienti veri: in vasca, se il tubo è lì.
+    if ((pump === 'ph_down' || pump === 'nutrients') &&
+        !confirm(`${label}: il liquido esce davvero dalla bottiglia (in vasca, o nel cilindro se l'hai messo sotto il tubo). Continuare?`)) return;
+    try {
+        const resp = await fetch(`http://${window.location.host}/api/pump_test/${pump}/${_pumpTestSec}`, { method: 'POST' });
+        const data = await resp.json();
+        if (data.status !== 'ok') { setStatus(`${label}: ${data.message || 'test rifiutato'}`, true); return; }
+        _pumpTestBusy = true;
+        setPumpTestButtons();
+        setStatus(`${label} acceso per ${data.duration} s — STOP ALL per interrompere`);
+        _pumpTestTimer = setTimeout(() => endPumpTest(`${label}: test di ${data.duration} s finito`),
+                                    (data.duration + 1) * 1000);
+    } catch (e) {
+        setStatus(`${label}: errore di connessione (${e.message})`, true);
+    }
+}
+
+function endPumpTest(msg) {
+    if (!_pumpTestBusy) return;
+    clearTimeout(_pumpTestTimer);
+    _pumpTestBusy = false;
+    setPumpTestButtons();
+    const st = document.getElementById('ptest-status');
+    if (st) { st.textContent = msg; st.className = 'pump-test-status'; }
 }
 
 /* ================================================================
@@ -2458,77 +2580,61 @@ function updateDoseDurationLabel() {
     if (slider && label) label.textContent = slider.value + 's';
 }
 
-async function refreshDoseSensors() {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/current_sensors`);
-        if (!resp.ok) return;
-        const d = await resp.json();
-        if (d.status !== 'ok') return;
+let _manualCooldownUntil = 0;   // Date.now() di fine cooldown dosaggio manuale (da system_status)
 
-        const el = (id) => document.getElementById(id);
+/* Tab Dosing: disegnato dai dati già in pagina (socket + riallineamento dei 7s),
+   nessuna richiesta. Prima interrogava /api/current_sensors ogni 5s: una
+   chiamata all'MCU sul bridge per ogni browser con il tab aperto. */
+function renderDoseSensors() {
+    if (document.hidden) return;
+    const el = (id) => document.getElementById(id);
+    const ph = kpiState.ph.current, ec = kpiState.ec.current;
+    const levelOk = kpiState.level.current !== 0;          // null = non ancora letto
+    const t = KPI_ALERTS;
+    const fsm = _lastFsmState || '--';
+    const cooldown = Math.max(0, Math.ceil((_manualCooldownUntil - Date.now()) / 1000));
+    const cls = (v, r) => 'dose-sensor-value' + (v == null ? '' : v < r.min ? ' dose-low' : v > r.max ? ' dose-high' : ' dose-ok');
 
-        // pH
-        const phEl = el('dose-ph-current');
-        if (phEl) {
-            phEl.textContent = d.ph.toFixed(2);
-            phEl.className = 'dose-sensor-value' +
-                (d.ph < d.thresholds.ph_min ? ' dose-low' : d.ph > d.thresholds.ph_max ? ' dose-high' : ' dose-ok');
-        }
-        if (el('dose-ph-range')) el('dose-ph-range').textContent = `${d.thresholds.ph_min} - ${d.thresholds.ph_max}`;
+    if (el('dose-ph-current')) { el('dose-ph-current').textContent = ph != null ? ph.toFixed(2) : '--'; el('dose-ph-current').className = cls(ph, t.ph); }
+    if (el('dose-ph-range'))   el('dose-ph-range').textContent = `${t.ph.min} - ${t.ph.max}`;
+    if (el('dose-ec-current')) { el('dose-ec-current').textContent = ec != null ? ec.toFixed(3) : '--'; el('dose-ec-current').className = cls(ec, t.ec); }
+    if (el('dose-ec-range'))   el('dose-ec-range').textContent = `${t.ec.min} - ${t.ec.max}`;
+    if (el('dose-fsm-state')) {
+        el('dose-fsm-state').textContent = fsm;
+        el('dose-fsm-state').className = 'dose-sensor-value' + (fsm === 'IDLE' ? ' dose-ok' : ' dose-warn');
+    }
+    if (el('dose-cooldown')) {
+        el('dose-cooldown').textContent = cooldown > 0 ? cooldown + 's' : 'Pronto';
+        el('dose-cooldown').className = 'dose-sensor-value' + (cooldown > 0 ? ' dose-warn' : ' dose-ok');
+    }
 
-        // EC
-        const ecEl = el('dose-ec-current');
-        if (ecEl) {
-            ecEl.textContent = d.ec.toFixed(3);
-            ecEl.className = 'dose-sensor-value' +
-                (d.ec < d.thresholds.ec_min ? ' dose-low' : d.ec > d.thresholds.ec_max ? ' dose-high' : ' dose-ok');
-        }
-        if (el('dose-ec-range')) el('dose-ec-range').textContent = `${d.thresholds.ec_min} - ${d.thresholds.ec_max}`;
+    // Enable/disable buttons
+    const hasData = ph != null && ec != null;
+    const canDose = hasData && fsm === 'IDLE' && cooldown === 0 && levelOk;
+    const btnPh = el('btn-dose-ph');
+    const btnEc = el('btn-dose-ec');
+    if (btnPh && !btnPh.classList.contains('dosing-active')) {
+        btnPh.disabled = !canDose || ph <= t.ph.min;
+        btnPh.title = ph != null && ph <= t.ph.min ? `pH gia basso (${ph.toFixed(2)})`
+                    : !canDose ? 'Attendere stato IDLE e cooldown' : '';
+    }
+    if (btnEc && !btnEc.classList.contains('dosing-active')) {
+        btnEc.disabled = !canDose || ec >= t.ec.max;
+        btnEc.title = ec != null && ec >= t.ec.max ? `EC gia alto (${ec.toFixed(3)})`
+                    : !canDose ? 'Attendere stato IDLE e cooldown' : '';
+    }
 
-        // FSM state
-        if (el('dose-fsm-state')) {
-            el('dose-fsm-state').textContent = d.fsm_state;
-            el('dose-fsm-state').className = 'dose-sensor-value' + (d.fsm_state === 'IDLE' ? ' dose-ok' : ' dose-warn');
-        }
-
-        // Cooldown
-        if (el('dose-cooldown')) {
-            el('dose-cooldown').textContent = d.cooldown_remaining > 0 ? d.cooldown_remaining + 's' : 'Pronto';
-            el('dose-cooldown').className = 'dose-sensor-value' + (d.cooldown_remaining > 0 ? ' dose-warn' : ' dose-ok');
-        }
-
-        // Enable/disable buttons
-        const canDose = d.fsm_state === 'IDLE' && d.cooldown_remaining === 0 && d.level;
-        const btnPh = el('btn-dose-ph');
-        const btnEc = el('btn-dose-ec');
-        if (btnPh) {
-            btnPh.disabled = !canDose || d.ph <= d.thresholds.ph_min;
-            if (d.ph <= d.thresholds.ph_min) btnPh.title = `pH gia basso (${d.ph.toFixed(2)})`;
-            else if (!canDose) btnPh.title = 'Attendere stato IDLE e cooldown';
-            else btnPh.title = '';
-        }
-        if (btnEc) {
-            btnEc.disabled = !canDose || d.ec >= d.thresholds.ec_max;
-            if (d.ec >= d.thresholds.ec_max) btnEc.title = `EC gia alto (${d.ec.toFixed(3)})`;
-            else if (!canDose) btnEc.title = 'Attendere stato IDLE e cooldown';
-            else btnEc.title = '';
-        }
-
-        // Hint visibile sul perché il dosaggio manuale è (eventualmente) bloccato:
-        // i pulsanti restano disabilitati per sicurezza fuori da IDLE, ma prima
-        // l'unico segnale era il tooltip — facile da non notare ("i pulsanti non
-        // rispondono"). Ora il motivo è sempre mostrato sotto i pulsanti.
-        const hintEl = el('dose-gate-hint');
-        if (hintEl) {
-            let hint = '';
-            if (!d.level)                      hint = '⚠ Livello acqua basso: dosaggio bloccato per sicurezza';
-            else if (d.fsm_state !== 'IDLE')   hint = `Dosaggio manuale disponibile solo a riposo — stato attuale: ${d.fsm_state}`;
-            else if (d.cooldown_remaining > 0) hint = `Cooldown dosaggio attivo: attendere ${d.cooldown_remaining}s`;
-            hintEl.textContent = hint;
-            hintEl.style.display = hint ? 'block' : 'none';
-        }
-    } catch (e) {
-        console.log('Dose sensor refresh error:', e.message);
+    // Motivo sempre visibile sotto i pulsanti quando il dosaggio è bloccato
+    // (prima l'unico segnale era il tooltip: "i pulsanti non rispondono").
+    const hintEl = el('dose-gate-hint');
+    if (hintEl) {
+        let hint = '';
+        if (!hasData)                 hint = 'In attesa della prima lettura dei sensori';
+        else if (!levelOk)            hint = '⚠ Livello acqua basso: dosaggio bloccato per sicurezza';
+        else if (fsm !== 'IDLE')      hint = `Dosaggio manuale disponibile solo a riposo — stato attuale: ${fsm}`;
+        else if (cooldown > 0)        hint = `Cooldown dosaggio attivo: attendere ${cooldown}s`;
+        hintEl.textContent = hint;
+        hintEl.style.display = hint ? 'block' : 'none';
     }
 }
 
@@ -2545,13 +2651,14 @@ async function manualDose(pump) {
         const data = await resp.json();
 
         if (data.status === 'ok') {
+            reconcileSystemState();   // stato DOSING + cooldown dal server, subito
             if (feedback) {
                 feedback.className = 'dose-feedback dose-feedback-ok';
                 feedback.textContent = `Dosaggio avviato: ${pump === 'ph_down' ? 'pH Down' : 'Nutrients'} per ${data.duration}s (pH: ${data.sensors_before.ph}, EC: ${data.sensors_before.ec})`;
             }
             // Attendi fine dosaggio poi aggiorna sensori e livelli liquidi
             setTimeout(() => {
-                refreshDoseSensors();
+                reconcileSystemState();
                 loadLiquids();   // fix bug #5: reload diretto livelli — non dipendere solo dal socket
                 if (btn) btn.classList.remove('dosing-active');
             }, (data.duration + 2) * 1000);
@@ -2589,9 +2696,10 @@ function scheduleDosaggiRefresh() {
 
 /* Start/stop dose sensor refresh when dosaggi tab is shown */
 function startDoseRefresh() {
-    refreshDoseSensors();
+    renderDoseSensors();
     if (_doseRefreshTimer) clearInterval(_doseRefreshTimer);
-    _doseRefreshTimer = setInterval(refreshDoseSensors, 5000);
+    // Solo ridisegno locale (countdown cooldown): nessuna richiesta di rete.
+    _doseRefreshTimer = setInterval(renderDoseSensors, 1000);
     // Safety net a 5 min: il refresh "vero" di tabelle/grafici è event-driven
     // (liquids_update via socket → scheduleDosaggiRefresh). Prima girava ogni
     // 60s e scatenava l'intero fan-out di query anche senza alcun dosaggio.
@@ -2622,6 +2730,12 @@ function updatePumpStatus(status) {
             // Stato anche come testo, mai solo colore (PRODUCT.md principio 4)
             const txt = el.querySelector('.pump-state');
             if (txt) txt.textContent = status[name] ? 'ON' : 'OFF';
+        }
+        // Stessa fonte per le righe del box "Test attuatori": ON/OFF reale, non presunto
+        const row = document.getElementById(`ptest-${name}`);
+        if (row) {
+            row.textContent = status[name] ? 'ON' : 'OFF';
+            row.classList.toggle('on', !!status[name]);
         }
     });
 }
@@ -2654,6 +2768,8 @@ function updateActionButtons(fsmStateName) {
     // STOP ALL è sempre abilitato (emergency stop)
     const stopBtn = document.getElementById('stop-all-btn');
     if (stopBtn) stopBtn.disabled = false;
+    _lastFsmState = fsmStateName;
+    setPumpTestButtons();
 }
 
 async function sendCommand(cmd) {
@@ -2676,6 +2792,7 @@ async function sendCommand(cmd) {
             if (isStartCmd) updateActionButtons('IDLE');
         } else {
             console.log('Command OK:', cmd, data);
+            if (cmd === 'stop_all') endPumpTest('Test interrotto da STOP ALL');
         }
     } catch (error) {
         console.error('Command failed:', cmd, error);

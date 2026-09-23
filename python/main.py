@@ -34,6 +34,7 @@ import fsm_log                 # Event-log transizioni FSM (serve /api/fsm senza
 import refill_log              # Event-log ricariche liquidi (serve /api/refills senza query DB)
 import dose_log                # Event-log cicli dosaggio (serve /api/dosaggio senza query DB)
 import litime_battery          # Lettura batteria LiTime via BLE (lato MPU, thread daemon)
+import static_cache            # gzip + Cache-Control sugli asset della web UI
 
 # Tutte le configurazioni vivono in <repo>/config, ancorata alla posizione di
 # QUESTO file (non alla CWD): App Lab può lanciare l'app da directory diverse e
@@ -129,6 +130,10 @@ pid_controller.init(
 
 # Web UI
 ui = WebUI()
+# gzip + cache degli asset (il brick li serve no-store e non compressi): prima
+# dell'avvio del server, Starlette rifiuta middleware aggiunti dopo.
+if static_cache.install(ui):
+    print("[WEBUI] gzip + cache asset attivi")
 
 # Espone endpoint REST per la UI (grafici storici)
 def on_get_samples(resource: str, start: str, aggr_window: str):
@@ -151,6 +156,8 @@ def on_command(cmd: str):
     if cmd not in ("start_irrigation", "stop_all", "start_recirculation", "refill_on"):
         return {"status": "error", "message": f"comando sconosciuto: {cmd}"}
     with _fsm_lock:
+        if cmd != "stop_all" and _manual_busy():
+            return {"status": "error", "message": "Operazione manuale in corso, attendere la fine"}
         if cmd == "start_irrigation":
             # Guard FSM: i comandi manuali di avvio sono validi solo da IDLE.
             # Impedisce di avviare irrigazione mentre è in corso ricircolo/refill/draining.
@@ -249,13 +256,19 @@ def on_system_status():
     state_elapsed = round(elapsed_in_state())
     state_duration = _state_duration()
     state_remaining = max(0, state_duration - state_elapsed) if state_duration is not None else None
+    hint = _idle_hint() if state == State.IDLE and not _manual_busy() else None
 
     return {
         "state": state.name,
         "state_detail": (_dose_label if state == State.DOSING else
-                         _error_info["short"] if state == State.ERROR else None),
-        # Testo esteso per il tooltip: perché siamo in ERROR e cosa controllare.
-        "state_detail_full": _error_info["full"] if state == State.ERROR else None,
+                         _error_info["short"] if state == State.ERROR else
+                         hint[0] if hint else None),
+        # Testo esteso per il tooltip: perché siamo in ERROR (o perché in IDLE
+        # non si corregge un valore fuori soglia) e cosa controllare.
+        "state_detail_full": (_error_info["full"] if state == State.ERROR else
+                              hint[1] if hint else None),
+        # Il tab Dosing conta il cooldown nel browser invece di interrogare ogni 5s
+        "manual_cooldown_sec": max(0, math.ceil(MANUAL_DOSE_COOLDOWN - (time.time() - _last_manual_dose_ts))),
         "state_elapsed_sec": state_elapsed,
         "state_duration_sec": state_duration,
         "state_remaining_sec": state_remaining,
@@ -474,6 +487,13 @@ _last_manual_dose_ts = 0
 _manual_op_until = 0.0  # deadline: finche' now_ts()<questo una pompa manuale e' attiva -> main_loop NON avvia cicli automatici
 _manual_op_gen = 0      # incrementato da stop_all: i thread manuali col gen vecchio si fermano
 
+def _manual_busy():
+    """True mentre un dosaggio o un test manuale guida pompe e stato. Il test
+    lascia lo stato in IDLE: senza questo controllo un IRRIGATE o un dosaggio
+    manuale partivano in sovrapposizione, e a fine test il thread spegneva la
+    pompa sotto i piedi della FSM."""
+    return time.time() < _manual_op_until
+
 def _get_latest_sensors():
     """Legge sensori correnti per verifica safety."""
     try:
@@ -517,7 +537,7 @@ def on_manual_dose(pump: str, duration: str = ""):
     # 2) Cooldown (senza lock — la verifica definitiva avviene sotto lock)
     elapsed = time.time() - _last_manual_dose_ts
     if elapsed < MANUAL_DOSE_COOLDOWN:
-        remaining = int(MANUAL_DOSE_COOLDOWN - elapsed)
+        remaining = math.ceil(MANUAL_DOSE_COOLDOWN - elapsed)
         return {"status": "error", "message": f"Cooldown attivo, attendere {remaining}s"}
 
     # 3) Lettura sensori per safety check (fuori lock — può durare fino a 5s via Bridge)
@@ -534,6 +554,8 @@ def on_manual_dose(pump: str, duration: str = ""):
     with _fsm_lock:
         if state != State.IDLE:
             return {"status": "error", "message": f"FSM cambiata in {state.name}, attendere IDLE"}
+        if _manual_busy():
+            return {"status": "error", "message": "Un test attuatore è in corso, attendere la fine"}
 
         if pump == "ph_down":
             if sensors["ph"] <= PH_MIN:
@@ -710,7 +732,11 @@ ui.expose_api("GET", "/api/manual_dose/{pump}/{duration}", on_manual_dose)
 
 # Endpoint per leggere sensori attuali (usato dalla UI per feedback)
 def on_current_sensors():
-    sensors = _get_latest_sensors()
+    # Ultima lettura del main_loop se recente: nessuna RPC. Prima ogni chiamata
+    # era una get_sensor_data sul bridge (il tab Dosing la faceva ogni 5s per
+    # ogni browser aperto). Il dosaggio manuale continua a leggere dal vivo.
+    fresh = _last_values and time.time() - _last_values["ts"] < 2.5 * interval
+    sensors = _last_values if fresh else _get_latest_sensors()
     if sensors is None:
         return {"status": "error"}
     return {
@@ -723,7 +749,7 @@ def on_current_sensors():
         "level_pct": sensors.get("level_pct"),
         "thresholds": {"ph_min": PH_MIN, "ph_max": PH_MAX, "ec_min": EC_MIN, "ec_max": EC_MAX},
         "fsm_state": state.name,
-        "cooldown_remaining": max(0, int(MANUAL_DOSE_COOLDOWN - (time.time() - _last_manual_dose_ts))),
+        "cooldown_remaining": max(0, math.ceil(MANUAL_DOSE_COOLDOWN - (time.time() - _last_manual_dose_ts))),
     }
 
 ui.expose_api("GET", "/api/current_sensors", on_current_sensors)
@@ -1168,15 +1194,31 @@ def on_liquids_refill_v2(bottle_id: str, request=None):
     return {"status": "ok", "bottle": updated}
 
 
+# RPC di accensione/spegnimento per attuatore (contratto provide_safe dello sketch).
+_PUMP_RPC = {
+    "irrigation":    ("start_irrigation", "stop_irrigation"),
+    "ph_down":       ("ph_down_on", "ph_down_off"),
+    "nutrients":     ("nutrients_on", "nutrients_off"),
+    "recirculation": ("start_recirculation", "stop_recirculation"),
+    "refill":        ("refill_on", "refill_off"),
+}
+
+
 def on_liquids_pump_test(pump: str, duration: str = "5"):
-    """Avvia la pompa per `duration` secondi per misurare empiricamente la portata.
-    NON decrementa il livello (modalità test: output va in cilindro graduato).
-    NON richiede livello acqua OK (test a banco). Richiede FSM IDLE.
-    Dopo il termine l'utente deve chiamare /api/liquids/pump_calibrate con i ml misurati.
+    """Accende un attuatore per `duration` secondi e lo spegne da solo.
+
+    Serve sia alla calibrazione della portata delle pompe dosatrici (poi
+    /api/liquids/pump_calibrate con i ml misurati) sia al box "Test attuatori"
+    del tab System, per tutti e 5 gli attuatori. NON decrementa il livello
+    bottiglia e NON richiede il livello acqua OK (test a banco). Solo da IDLE;
+    lo stato resta IDLE e _manual_op_until ferma la FSM automatica per la durata.
+    STOP ALL lo interrompe (spegne tutto e azzera il guard).
     """
     global _last_manual_dose_ts, _manual_op_until
-    if pump not in {"ph_down", "nutrients"}:
+    if pump not in _PUMP_RPC:
         return {"status": "error", "message": f"pump '{pump}' non valida"}
+    on_rpc, off_rpc = _PUMP_RPC[pump]
+    dosing = pump in ("ph_down", "nutrients")
     try:
         dur = int(duration)
     except (ValueError, TypeError):
@@ -1185,37 +1227,38 @@ def on_liquids_pump_test(pump: str, duration: str = "5"):
     # Pre-check FSM (test pompa solo da IDLE)
     if state != State.IDLE:
         return {"status": "error", "message": f"FSM in {state.name}, attendere IDLE"}
-    # Cooldown manuale condivise (evita interleave con manual_dose)
+    # Cooldown condiviso col dosaggio manuale, solo per le pompe dosatrici: testare
+    # l'irrigazione non deve bloccare un dosaggio, né il contrario.
     elapsed = time.time() - _last_manual_dose_ts
-    if elapsed < MANUAL_DOSE_COOLDOWN:
+    if dosing and elapsed < MANUAL_DOSE_COOLDOWN:
         return {"status": "error",
-                "message": f"Cooldown attivo, attendere {int(MANUAL_DOSE_COOLDOWN - elapsed)}s"}
+                "message": f"Cooldown attivo, attendere {math.ceil(MANUAL_DOSE_COOLDOWN - elapsed)}s"}
     with _fsm_lock:
         if state != State.IDLE:
             return {"status": "error", "message": f"FSM cambiata in {state.name}"}
-        if pump == "ph_down":
-            bridge.call("ph_down_on")
-            set_pump("ph_down", True)
-        else:
-            bridge.call("nutrients_on")
-            set_pump("nutrients", True)
-        print(f"[PUMP_TEST] {pump} ON per {dur}s — modalità calibrazione (no decrement livello)")
+        if _manual_busy():
+            return {"status": "error", "message": "Un'altra operazione manuale è in corso"}
+        bridge.call(on_rpc)
+        set_pump(pump, True)
+        print(f"[PUMP_TEST] {pump} ON per {dur}s — test (no decrement livello)")
         _manual_op_until = time.time() + dur + 2.0
-    _last_manual_dose_ts = time.time()
+    if dosing:
+        _last_manual_dose_ts = time.time()
 
     def _stop_pump_test():
         time.sleep(dur)
         # Senza try un errore RPC uccideva il thread in silenzio: pompa accesa
         # fino al failsafe MCU (che non scatta, il main_loop continua a chiamare).
-        try:
-            with _fsm_lock:
-                bridge.call("ph_down_off" if pump == "ph_down" else "nutrients_off")
-                set_pump(pump, False)
-        except Exception as e:
-            print(f"[PUMP_TEST] stop {pump} fallito: {e} — ritento con stop_all_dosing")
-            with _fsm_lock:
-                stop_all_dosing()
-                set_pump(pump, False)
+        # Un secondo tentativo; se fallisce anche quello pump_status resta ON e la
+        # UI lo mostra.
+        for attempt in (1, 2):
+            try:
+                with _fsm_lock:
+                    bridge.call(off_rpc)
+                    set_pump(pump, False)
+                break
+            except Exception as e:
+                print(f"[PUMP_TEST] stop {pump} fallito ({attempt}/2): {e}")
         print(f"[PUMP_TEST] {pump} OFF dopo {dur}s")
         try:
             ui.send_message("pump_test_done", {"pump": pump, "duration_sec": dur})
@@ -1223,8 +1266,10 @@ def on_liquids_pump_test(pump: str, duration: str = "5"):
             pass
 
     threading.Thread(target=_stop_pump_test, daemon=True).start()
-    return {"status": "ok", "pump": pump, "duration": dur,
-            "next_step": "misura i ml raccolti e invia POST /api/liquids/pump_calibrate"}
+    out = {"status": "ok", "pump": pump, "duration": dur}
+    if dosing:
+        out["next_step"] = "misura i ml raccolti e invia POST /api/liquids/pump_calibrate"
+    return out
 
 
 def on_liquids_pump_calibrate(pump: str, duration: str, measured_ml: str):
@@ -1265,6 +1310,7 @@ ui.expose_api("GET",  "/api/liquids",                                       on_l
 ui.expose_api("POST", "/api/liquids/config/{bottle_id}",                    on_liquids_config)
 ui.expose_api("POST", "/api/liquids/refill/{bottle_id}",                    on_liquids_refill_v2)
 ui.expose_api("POST", "/api/liquids/pump_test/{pump}/{duration}",           on_liquids_pump_test)
+ui.expose_api("POST", "/api/pump_test/{pump}/{duration}",                   on_liquids_pump_test)
 ui.expose_api("POST", "/api/liquids/pump_calibrate/{pump}/{duration}/{measured_ml}",
               on_liquids_pump_calibrate)
 ui.expose_api("GET",  "/api/liquids/tank",                                  on_liquids_tank)
@@ -1669,6 +1715,9 @@ LEVEL_TANK_EMPTY_CM  = float(_LS.get("tank_empty_cm", 30.0))       # solo per % 
 LEVEL_TANK_FULL_CM   = float(_LS.get("tank_full_cm", 8.0))         # solo per % UI
 LEVEL_MEDIAN_SAMPLES = max(1, int(_LS.get("median_samples", 3)))
 _level_history = []  # ultime letture valide (cm) per mediana anti-spike (solo main_loop)
+# Ultima lettura del main_loop (ph, ec, temp, level, level_cm, level_pct, ts):
+# servita da /api/current_sensors senza RPC e usata da _idle_hint().
+_last_values = {}
 
 
 def _level_pct_from_cm(cm):
@@ -1962,6 +2011,52 @@ def need_dosing(ph_value, ec_ms) -> bool:
         return True
     return False
 
+def _idle_hint():
+    """Perché la FSM in IDLE non sta correggendo un valore fuori soglia (o perché
+    è ferma): (breve, esteso) per header e tooltip, None se non c'è nulla da dire.
+    Prima l'header diceva solo IDLE con il pH a 7.5 e il motivo stava nei log.
+    Segue l'ordine dei controlli del ramo IDLE del main_loop e di start_dosing()."""
+    if time_manager.get_cached_time().year < 2025:
+        return ("ora non valida",
+                "Orologio non affidabile (batteria RTC scarica?): la FSM resta ferma "
+                "finché non imposti l'ora (/api/set_time).")
+    ph, ec = _last_values.get("ph"), _last_values.get("ec")
+    if ph is None or ec is None or not need_dosing(ph, ec):
+        return None
+    if ec < EC_MIN:
+        what, full, kind, bottle = (f"EC bassa {ec:.2f}", f"EC {ec:.3f} < {EC_MIN}.",
+                                    "ec", "nutrients")
+    elif ec > EC_MAX:
+        return (f"EC alta {ec:.2f}",
+                f"EC {ec:.3f} > {EC_MAX}: non c'è una pompa di diluizione, "
+                f"scende con la prossima irrigazione.")
+    elif ph > PH_MAX:
+        what, full, kind, bottle = (f"pH alto {ph:.2f}", f"pH {ph:.2f} > {PH_MAX}.",
+                                    "ph", "ph_down")
+    else:
+        return (f"pH basso {ph:.2f}",
+                f"pH {ph:.2f} < {PH_MIN}: non c'è una pompa pH-up, serve un intervento manuale.")
+    n, cap = _dosing_attempts_since_irrigation, MAX_DOSING_BEFORE_IRRIGATION
+    if n >= cap:
+        return (f"{what} · {n}/{cap} tentativi",
+                f"{full} Fatti {n} dosaggi senza rientrare in soglia: si riprova dopo "
+                f"la prossima irrigazione, che azzera il contatore.")
+    wait = DOSING_COOLDOWN_SEC - (now_ts() - last_dosing_ts)
+    if wait > 0:
+        mins = math.ceil(wait / 60)
+        return (f"{what} · tra {mins} min",
+                f"{full} Pausa tra un dosaggio e l'altro ({DOSING_COOLDOWN_SEC // 60} min): "
+                f"prossimo tentativo ({n + 1}/{cap}) tra {mins} min.")
+    if pid_controller.is_in_lockout(kind):
+        return (f"{what} · PID in blocco",
+                f"{full} I dosaggi precedenti non hanno spostato il valore: blocco "
+                f"temporaneo (Reset lockout nel tab Dosing).")
+    if not _has_enough_in_bottle(bottle, 0):
+        return (f"{what} · bottiglia vuota",
+                f"{full} Bottiglia {bottle} sotto la soglia di protezione: ricaricala "
+                f"e registra il rabbocco.")
+    return (f"{what} · dosaggio in arrivo", f"{full} Parte alla prossima lettura.")
+
 def _bottle_block_dose(pump_name, label) -> bool:
     """Issue 4: se la bottiglia della pompa è vuota (sotto la soglia di protezione
     dry-run), NON dosare e segnala l'interruzione come errore. Ritorna True se il
@@ -2160,10 +2255,21 @@ def _start_pid_dose(kind, decision):
 #                   oled_clear_msg, oled_push_sensors
 # =============================================================
 
+_oled_last = {"code": None, "ts": 0.0}
+
 def lcd_show_status(code: int):
-    """Aggiorna la zona stato dell'OLED."""
+    """Aggiorna la zona stato dell'OLED.
+
+    I rami IDLE ed ERROR del main_loop la chiamano a ogni ciclo: era un'RPC
+    sul bridge per riscrivere lo stesso stato. Ora si manda solo se il codice
+    cambia, e comunque una volta al minuto, così un OLED reinizializzato
+    dall'MCU torna a mostrare lo stato da solo."""
+    now = time.time()
+    if code == _oled_last["code"] and now - _oled_last["ts"] < 60:
+        return
     try:
         bridge.call("oled_set_state", int(code))
+        _oled_last.update(code=code, ts=now)
     except Exception as e:
         print(f"[OLED] Errore oled_set_state: {e}")
 
@@ -2291,6 +2397,9 @@ def main_loop():
             # 1.b pH ed EC con la nuova temperatura
             ph_value = ph_sensor.read_PH(ph_mv, temperature_c)
             ec_ms    = ec_from_voltage(ec_v, temperature_c)
+            _last_values.update(ph=ph_value, ec=ec_ms, temp=temperature_c,
+                                level=float_ok_bool, level_cm=level_cm,
+                                level_pct=level_pct, ts=time.time())
 
             ts = int(datetime.datetime.now(tz).timestamp() * 1000)
 
