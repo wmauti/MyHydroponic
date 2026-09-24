@@ -1261,15 +1261,20 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
 }
 
 /* ---------- MARCATORI EVENTI su pH/EC ----------
-   Linee verticali per dosaggi, rabbocchi vasca e irrigazioni, per vedere cosa ha
-   mosso il valore. Tipo distinto anche dal tratteggio, non solo dal colore
-   (PRODUCT.md principio 4); il dettaglio compare passando il mouse sulla linea. */
+   Le dosi sono linee a tutta altezza: sono l'evento da leggere. Rabbocchi e
+   irrigazioni sono tacche in basso, su due file (`lane`, in frazione dell'asse y):
+   arrivano quasi sempre nella stessa ora (il rabbocco segue l'irrigazione) e a
+   tutta altezza si coprivano l'un l'altro, riempiendo il grafico di righe. Tipo
+   distinto anche per posizione/forma, non solo per colore (PRODUCT.md principio 4);
+   il dettaglio è nel tooltip del punto. */
 const EVENT_STYLE = {
-    dose_ph:    { color: '#e07b39', dash: [],     label: 'pH down' },
-    dose_ec:    { color: '#4caf7d', dash: [],     label: 'Nutrienti' },
-    dose:       { color: '#e07b39', dash: [],     label: 'Dosaggio' },
-    refill:     { color: STATE_COLORS.REFILLING,  dash: [6, 4], label: 'Rabbocco vasca' },
-    irrigation: { color: STATE_COLORS.IRRIGATING, dash: [2, 3], label: 'Irrigazione' },
+    dose_ph:    { color: '#e07b39', label: 'pH down' },
+    dose_ec:    { color: '#4caf7d', label: 'Nutrienti' },
+    // Dosi registrate prima del 24/09/2026: la pompa non era salvata. Grigio,
+    // per non farle passare per pH down.
+    dose:       { color: '#8a959c', label: 'Dosaggio (pompa non registrata)' },
+    refill:     { color: STATE_COLORS.REFILLING,  label: 'Rabbocco vasca', lane: [0.07, 0.13] },
+    irrigation: { color: STATE_COLORS.IRRIGATING, label: 'Irrigazione',    lane: [0, 0.06] },
 };
 // Tab con marcatori → giorni di eventi da chiedere. Le irrigazioni sono 13 al
 // giorno: oltre il singolo giorno coprirebbero il grafico, restano fuori.
@@ -1286,10 +1291,10 @@ function toMarker(e) {
         const kind = e.pump === 'ph_down' ? 'dose_ph' : e.pump === 'nutrients' ? 'dose_ec' : 'dose';
         const label = EVENT_STYLE[kind].label + (e.ml != null ? ` · ${e.ml} ml` : '')
                     + (e.source === 'manual' ? ' · manuale' : '');
-        return { ts: e.ts, kind, label, chart: kind === 'dose_ph' ? 'ph' : kind === 'dose_ec' ? 'ec' : 'both' };
+        return { ts: e.ts, kind, label };
     }
     const label = EVENT_STYLE[e.kind].label + (e.min != null ? ` · ${e.min} min` : '');
-    return { ts: e.ts, kind: e.kind, label, chart: 'both' };
+    return { ts: e.ts, kind: e.kind, label };
 }
 
 function setChartEvents(tabId, events) {
@@ -1300,8 +1305,9 @@ function setChartEvents(tabId, events) {
     for (const e of events || []) {
         if (e.kind === 'irrigation' && !cfg.irrigation) continue;
         const m = toMarker(e);
-        if (m.chart !== 'ec') tab.ph.events.push(m);
-        if (m.chart !== 'ph') tab.ec.events.push(m);
+        // Tutti gli eventi su entrambi: i nutrienti spostano anche il pH, l'acido l'EC
+        tab.ph.events.push(m);
+        tab.ec.events.push(m);
     }
 }
 
@@ -1325,7 +1331,6 @@ function addLiveEvent(msg) {
     if (!kind) return;
     const m = toMarker({ ts: msg.ts || Date.now(), kind, pump });
     for (const k of ['ph', 'ec']) {
-        if (m.chart !== 'both' && m.chart !== k) continue;
         tab[k].events.push(m);
         if (tab[k].events.length > 30) tab[k].events.shift();
     }
@@ -1351,8 +1356,14 @@ function applyEventMarkers(obj) {
         obj.events.forEach((ev, i) => {
             if (ev.ts < first - half || ev.ts > last + half) return;
             const idx = nearestIndex(ts, ev.ts), st = EVENT_STYLE[ev.kind];
-            ann[`ev${i}`] = { type: 'line', xMin: idx, xMax: idx,
-                              borderColor: st.color, borderWidth: 2, borderDash: st.dash };
+            ann[`ev${i}`] = { type: 'line', xMin: idx, xMax: idx, borderColor: st.color,
+                              borderWidth: st.lane ? 3 : 2 };
+            if (st.lane) {
+                // tacca: altezza in frazione dell'asse y, qualunque sia la scala
+                const at = (f) => ({ chart }) => { const y = chart.scales.y; return y.min + (y.max - y.min) * f; };
+                ann[`ev${i}`].yMin = at(st.lane[0]);
+                ann[`ev${i}`].yMax = at(st.lane[1]);
+            }
             (byIdx[idx] = byIdx[idx] || []).push(ev.label);
         });
     }
@@ -1370,8 +1381,11 @@ function applyEventMarkers(obj) {
 function eventLegendHTML(sensorKey, tabId) {
     const cfg = EVENT_TABS[tabId];
     if (!cfg || (sensorKey !== 'ph' && sensorKey !== 'ec')) return '';
-    const items = [[sensorKey === 'ph' ? 'dose_ph' : 'dose_ec', '───'], ['refill', '- - -']];
-    if (cfg.irrigation) items.push(['irrigation', '·····']);
+    // Glifi = forma del marcatore: linea intera per le dosi, tacca alta/bassa
+    // (le dosi grigie senza pompa registrata spariscono coi 30 gg del log: le
+    // spiega il tooltip, non occupano la legenda)
+    const items = [['dose_ph', '│'], ['dose_ec', '│'], ['refill', '▔']];
+    if (cfg.irrigation) items.push(['irrigation', '▁']);
     return `<span class="chart-legend">${items.map(([k, glyph]) =>
         `<span class="chart-legend-item"><span style="color:${EVENT_STYLE[k].color}">${glyph}</span> ${EVENT_STYLE[k].label}</span>`).join('')}</span>`;
 }

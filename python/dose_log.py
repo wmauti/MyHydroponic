@@ -17,6 +17,7 @@ Formato file (config/dose_history.json):
    "events": [[ts_ms, {"ph_before": .., "ph_after": .., "ec_before": ..,
                        "ec_after": .., "source": "auto"|"manual"}], ...]}
 """
+import bisect
 import json
 import os
 import threading
@@ -130,3 +131,42 @@ def history(days, now_ms):
                                else None)
             out.append(row)
     return out
+
+
+def pair_to_dosing(dosing_ts, rows, window_ms=30 * 60_000):
+    """Associa i cicli del log (history(), cronologici) agli ingressi in DOSING
+    (dosing_ts crescenti) → {indice DOSING: riga}.
+
+    Un ciclo viene registrato a fine MIXING e appartiene all'ULTIMO DOSING
+    partito prima: un ciclo interrotto (STOP ALL) non ha riga, e prenderne una
+    dalla dose successiva mostrava un pH down come "Nutrienti" (23/09/2026).
+    Le righe importate dal DB (senza chiave "pump") hanno invece il ts della
+    lettura "before", un attimo prima della transizione: 1 min di tolleranza."""
+    out = {}
+    for r in rows:
+        t = r["ts"] + (0 if "pump" in r else 60_000)
+        k = bisect.bisect_left(dosing_ts, t) - 1
+        if k >= 0 and t - dosing_ts[k] <= window_ms:
+            out[k] = r
+    return out
+
+
+def _demo():
+    """Self-check: `python3 dose_log.py`."""
+    m = 60_000
+    # 23/09: pH alle 0 (interrotto, niente riga), EC a 19 min; poi sequenza PID
+    # EC a 60 → pH a 66, dove la riga EC ha lo stesso istante del DOSING pH.
+    dosing = [0, 19 * m, 60 * m, 66 * m]
+    rows = [{"ts": 24 * m, "pump": "nutrients"},
+            {"ts": 66 * m, "pump": "nutrients"},
+            {"ts": 71 * m, "pump": "ph_down"}]
+    got = pair_to_dosing(dosing, rows)
+    assert 0 not in got, got                       # il ciclo interrotto resta senza riga
+    assert got[1] is rows[0] and got[2] is rows[1] and got[3] is rows[2], got
+    # riga importata dal DB: ts "before", pochi ms PRIMA del suo DOSING
+    assert pair_to_dosing([100 * m], [{"ts": 100 * m - 5}]) == {0: {"ts": 100 * m - 5}}
+    print("dose_log self-check OK")
+
+
+if __name__ == "__main__":
+    _demo()

@@ -36,8 +36,10 @@ def init(path):
             data = json.load(f)
         evs = data.get("events", [])
         if isinstance(evs, list):
-            _events = [[int(e[0]), str(e[1])] for e in evs
-                       if isinstance(e, (list, tuple)) and len(e) == 2]
+            # [ts, stato] o [ts, stato, dettaglio]: il dettaglio (pH|EC sui DOSING)
+            # c'è solo dagli eventi registrati dopo il 24/09/2026.
+            _events = [[int(e[0]), str(e[1])] + ([str(e[2])] if len(e) == 3 else [])
+                       for e in evs if isinstance(e, (list, tuple)) and len(e) in (2, 3)]
             _events.sort(key=lambda e: e[0])
         _backfilled = bool(data.get("backfilled"))
         print(f"[FSM][LOG] caricate {len(_events)} transizioni da {os.path.basename(path)}")
@@ -69,12 +71,14 @@ def _prune_unlocked(now_ms):
         _events.pop(0)
 
 
-def record(state_name, ts_ms):
-    """Registra una transizione (chiamata da enter_state e al boot)."""
+def record(state_name, ts_ms, detail=None):
+    """Registra una transizione (chiamata da enter_state e al boot). detail: per
+    DOSING quale correzione (pH|EC), così i marcatori sui grafici sanno la pompa
+    anche se il ciclo viene interrotto e non arriva mai nel dose_log."""
     with _lock:
         if _path is None:
             return
-        _events.append([int(ts_ms), str(state_name)])
+        _events.append([int(ts_ms), str(state_name)] + ([str(detail)] if detail else []))
         _prune_unlocked(int(ts_ms))
         _save_unlocked()
 
@@ -106,13 +110,15 @@ def history(days, now_ms):
     with _lock:
         evs = list(_events)
     out = []
-    for i, (ts, name) in enumerate(evs):
+    for i, e in enumerate(evs):
+        ts, name = e[0], e[1]
         if ts < start_ms:
             continue
         nxt = evs[i + 1][0] if i + 1 < len(evs) else now_ms
         out.append({
             "ts": ts,
             "state": name,
+            "detail": e[2] if len(e) == 3 else None,
             "duration_min": round((nxt - ts) / 60000, 1),
         })
     return out

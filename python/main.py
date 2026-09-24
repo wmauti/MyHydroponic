@@ -1014,10 +1014,9 @@ ui.expose_api("GET", "/api/fsm",        on_fsm_history)
 ui.expose_api("GET", "/api/fsm/{days}", on_fsm_history)
 
 # Eventi da sovrapporre ai grafici pH/EC: inizio di dosaggi, rabbocchi vasca e
-# irrigazioni. Dal log FSM (istanti esatti) e dal dose_log (quale pompa, quanti
-# ml): niente query DB. Il ciclo di dosaggio finisce nel dose_log a fine MIXING,
-# quindi si associa al DOSING che lo precede entro questa finestra.
-_DOSE_MATCH_MS = 30 * 60_000
+# irrigazioni. Dal log FSM (istanti esatti, e per i DOSING la pompa: dettaglio
+# pH|EC) e dal dose_log (ml e sorgente): niente query DB.
+_DOSE_PUMP = {"pH": "ph_down", "EC": "nutrients"}
 
 def on_chart_events(days: str = "1"):
     try:
@@ -1027,26 +1026,24 @@ def on_chart_events(days: str = "1"):
     _ensure_fsm_backfill()
     _ensure_dose_backfill()
     now_ms = int(datetime.datetime.now(tz).timestamp() * 1000)
-    doses = list(reversed(dose_log.history(days=d, now_ms=now_ms)))   # cronologico
-    out, j = [], 0
-    for ev in fsm_log.history(days=d, now_ms=now_ms):
+    fsm = fsm_log.history(days=d, now_ms=now_ms)
+    dosing = [i for i, ev in enumerate(fsm) if ev["state"] == "DOSING"]
+    # ml e sorgente di ogni DOSING dal dose_log (regole in dose_log.pair_to_dosing)
+    rows = list(reversed(dose_log.history(days=d, now_ms=now_ms)))   # cronologico
+    row_of = {dosing[k]: r for k, r in
+              dose_log.pair_to_dosing([fsm[i]["ts"] for i in dosing], rows).items()}
+    out = []
+    for i, ev in enumerate(fsm):
         ts, st = ev["ts"], ev["state"]
         if st == "IRRIGATING":
             out.append({"ts": ts, "kind": "irrigation"})
         elif st == "REFILLING":
             out.append({"ts": ts, "kind": "refill", "min": ev["duration_min"]})
         elif st == "DOSING":
-            # cicli precedenti a questo DOSING (1 min di tolleranza: quelli importati
-            # dal DB hanno il ts della lettura "before", un attimo prima della transizione)
-            while j < len(doses) and doses[j]["ts"] < ts - 60_000:
-                j += 1
-            m = doses[j] if j < len(doses) and doses[j]["ts"] - ts <= _DOSE_MATCH_MS else None
-            if m is not None:
-                j += 1
+            m = row_of.get(i) or {}
             out.append({"ts": ts, "kind": "dose",
-                        "pump": m.get("pump") if m else None,
-                        "ml": m.get("ml") if m else None,
-                        "source": m.get("source") if m else None})
+                        "pump": _DOSE_PUMP.get(ev.get("detail")) or m.get("pump"),
+                        "ml": m.get("ml"), "source": m.get("source")})
     return out
 
 ui.expose_api("GET", "/api/chart_events/{days}", on_chart_events)
@@ -1997,7 +1994,7 @@ def enter_state(new_state: State):
         _payload["detail_full"] = _error_info["full"]
     ui.send_message("state_changed", _payload)
     # Event-log per /api/fsm (il DB resta la fonte per l'export CSV)
-    fsm_log.record(state.name, ts_ms)
+    fsm_log.record(state.name, ts_ms, _dose_label if state == State.DOSING else None)
     # Ogni ciclo di dosaggio/refill automatico è delimitato da transizioni FSM:
     # invalidare qui copre tutte le scritture dosing_* del main_loop.
     _analytics_invalidate()

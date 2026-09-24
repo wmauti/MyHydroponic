@@ -137,9 +137,9 @@ caches: add the folder line; don't enumerate inside.
 │   ├── liquids_manager.py    — liquids/nutrient inventory + consumption tracking
 │   ├── pid_controller.py     — PID dosing controller (integrale per ciclo; `python3 pid_controller.py` = self-check)
 │   ├── predictive_model.py   — predictive dosing model
-│   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json)
+│   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json); i DOSING portano la correzione (pH|EC) → pompa dei marcatori sui grafici
 │   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
-│   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json); pump + ml per ciclo → fonte di predictive_model.dose_efficacy()
+│   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json); pump + ml per ciclo → fonte di predictive_model.dose_efficacy(); pair_to_dosing() abbina ciclo ↔ DOSING (`python3 dose_log.py` = self-check)
 │   ├── static_cache.py       — middleware ASGI sulla FastAPI del brick web_ui (`ui.app`): gzip + Cache-Control sugli asset (il brick li serve no-store); no-op in SIM
 │   ├── litime_battery.py     — LiTime battery state: snapshot() reads config/battery_state.json (+ frame parser, SIM writer) → /api/system_status battery card
 │   ├── litime_host_read.py   — one-shot BLE reader run ON THE HOST via cron (container has no D-Bus); writes config/battery_state.json
