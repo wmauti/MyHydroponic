@@ -58,6 +58,7 @@ DEFAULT_PID_CONFIG = {
         "dose_max_per_hour_ml": 9.0,         # hard cap rolling 1h
         "dose_min_sec": 1,                   # clamp tempo pompa
         "dose_max_sec": 30,                  # safety hard cap secondi
+        "min_improvement": 0.03,             # |e| deve calare almeno così per dirsi efficace
     },
     "ec": {
         "kp": 8.0,
@@ -68,6 +69,7 @@ DEFAULT_PID_CONFIG = {
         "dose_max_per_hour_ml": 24.0,
         "dose_min_sec": 1,
         "dose_max_sec": 30,
+        "min_improvement": 0.02,             # mS/cm
     },
     # Guard rumore sensore (sezione F → Fallback sensore instabile)
     "sensor_noise_max_ph": 0.15,             # σ_3letture max accettabile
@@ -630,8 +632,13 @@ def check_effectiveness(kind: str, error_before: float,
     with _lock:
         max_ineff = int(_cfg["max_ineffective_cycles"])
         lockout_sec = float(_cfg.get("lockout_ineffective_sec", 3600))
-    # Errore peggiorato (in valore assoluto)?
-    if abs(error_after) >= abs(error_before):
+        min_impr = float(_cfg[kind].get("min_improvement", 0.0))
+        deadband = float(_cfg[kind]["deadband"])
+    # Inefficace se |e| non cala almeno di min_improvement (e non è entrato in
+    # deadband). Col solo "non peggiorato", a pompa che non fa nulla il rumore
+    # dava un falso successo ~1 ciclo su 2 e azzerava il contatore: ~14 cicli
+    # (~4.5 h) prima del lockout invece di max_ineffective_cycles.
+    if abs(error_before) - abs(error_after) < min_impr and abs(error_after) >= deadband:
         loop.ineffective_count += 1
         out["ineffective"] = True
         # Cambio segno = sintomo di overshoot grave
@@ -718,6 +725,11 @@ def _demo():
     assert r["duration_sec"] == 1 and abs(r["dose_ml"] - 0.5) < 1e-9
     update_config({"ph": {"kp": -1, "dose_max_sec": 999}})
     assert get_config()["ph"]["kp"] == 1.0 and get_config()["ph"]["dose_max_sec"] == 120
+    # Efficacia: un calo sotto min_improvement (0.03) è rumore, non successo
+    assert check_effectiveness("ph", 0.5, 0.49)["ineffective"] and _ph_loop.ineffective_count == 1
+    assert not check_effectiveness("ph", 0.5, 0.40)["ineffective"] and _ph_loop.ineffective_count == 0
+    assert not check_effectiveness("ph", 0.12, 0.09)["ineffective"]           # entrato in deadband
+    assert check_effectiveness("ph", 0.3, -0.4)["sign_changed"]               # overshoot
     print("pid_controller self-check OK")
 
 

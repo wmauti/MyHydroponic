@@ -55,11 +55,12 @@ All runtime config + logs live in `<repo>/config/` (anchored to `main.py`'s loca
 tutto lo storico delle measure sparisce dopo una settimana — silenziosamente, e i
 backup non aiutano perché è il DB stesso a scadere gli shard. Verificato il 03/09/2026:
 sopravvivevano solo gli shard 25 e 26, e `/api/liquids/consumption` rispondeva su 8
-punti. Il fix (retention a `8760h`) sta in `board/install-board-fixes.sh` ed è
-idempotente. App Lab, ricreando il container a **ogni** restart dell'app (quindi a ogni
-deploy), la rimette al default: `deploy.sh` la riporta a 8760h subito dopo il restart
-(visto il 23/09/2026: 168h dopo il deploy). Un restart fatto da App Lab a mano la
-resetta ugualmente — lì va rilanciato `install-board-fixes.sh`. **Prima di progettare qualsiasi analisi storica,
+punti. Il reset a 168h a ogni avvio (visto il 23/09/2026 dopo il deploy) non lo faceva
+App Lab ma il nostro `TimeSeriesStore()`: il brick in `start()` riscrive la retention
+del bucket col suo default `retention_days=7` a ogni avvio dell'app — reboot, restart
+del watchdog, deploy, restart da App Lab. `main.py` ora passa `retention_days=365`
+(= 8760h); `deploy.sh` e `board/install-board-fixes.sh` restano come controllo
+idempotente. **Prima di progettare qualsiasi analisi storica,
 controllare quanto storico esiste davvero**, non quanto ne chiede l'endpoint.
 
 Corollario: `on_export_csv`/`read_samples` usano `limit=20000` per measure e tagliano

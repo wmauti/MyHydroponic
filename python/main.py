@@ -105,8 +105,12 @@ def ensure_phdata_exists():
 bridge = Bridge()
 time_manager.init(bridge)
 
-# Time-series DB
-db = TimeSeriesStore()
+# Time-series DB. retention_days esplicito: il brick in start() riscrive la
+# retention del bucket col SUO default (7 giorni) a ogni avvio dell'app —
+# reboot, restart del watchdog, restart da App Lab — e InfluxDB cancellava lo
+# storico più vecchio entro ~30 min. 365 gg = 8760h, il valore che controllano
+# deploy.sh e board/install-board-fixes.sh.
+db = TimeSeriesStore(retention_days=365)
 
 # Gestione bottiglie correttori (pH down + nutrienti EC)
 # - Persistenza su liquids_config.json
@@ -187,27 +191,16 @@ def on_command(cmd: str):
             # fix bug #manual-drain: se l'irrigazione è in corso, non saltare il DRAINING
             # (il drenaggio è necessario per non allagare il substrato tra un ciclo e l'altro).
             # In tutti gli altri stati → IDLE immediato (emergency stop).
+            failed = _pumps_off(*_OFF_RPC)
             if state == State.IRRIGATING:
-                bridge.call("stop_irrigation")
-                set_pump("irrigation", False)
-                bridge.call("stop_recirculation")
-                bridge.call("refill_off")
-                stop_all_dosing()
-                set_pump("ph_down", False)
-                set_pump("nutrients", False)
-                set_pump("recirculation", False)
-                set_pump("refill", False)
                 enter_state(State.DRAINING)
                 lcd_show_status(7)
             else:
-                bridge.call("stop_irrigation")
-                bridge.call("stop_recirculation")
-                bridge.call("refill_off")
-                stop_all_dosing()
-                for p in pump_status:
-                    set_pump(p, False)
                 enter_state(State.IDLE)
                 lcd_show_status(0)
+            if failed:
+                return {"status": "error",
+                        "message": f"STOP: spegnimento non confermato per {', '.join(failed)}"}
         elif cmd == "start_recirculation":
             if state != State.IDLE:
                 print(f"[API] start_recirculation rifiutato: FSM in {state.name}")
@@ -616,14 +609,10 @@ def on_manual_dose(pump: str, duration: str = ""):
         try:
             with _fsm_lock:
                 _manual_op_until = time.time() + MIXING_SEC + 10.0
-                if pump == "ph_down":
-                    bridge.call("ph_down_off")
-                    set_pump("ph_down", False)
-                    print(f"[MANUAL] pH down OFF dopo {dose_sec}s")
-                elif pump == "nutrients":
-                    bridge.call("nutrients_off")
-                    set_pump("nutrients", False)
-                    print(f"[MANUAL] Nutrienti OFF dopo {dose_sec}s")
+                if _pumps_off(pump):
+                    print(f"[MANUAL] {pump} OFF NON confermato dopo {dose_sec}s — resta ON in UI")
+                else:
+                    print(f"[MANUAL] {pump} OFF dopo {dose_sec}s")
         except Exception as e:
             print(f"[MANUAL] bridge stop fail ({pump}): {e} — decremento livello comunque")
         # Decrementa livello bottiglia + log dispense (post-lock per non bloccare RPC)
@@ -1605,7 +1594,10 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
             if s[2] is not None and not math.isnan(s[2]):
                 sensors.setdefault(s[1], {})["fsm_state"] = _FSM_STATE_NAMES.get(int(round(s[2])), "")
 
-        # Eventi (raw 1m, marker per timestamp)
+        # Eventi alla stessa aggregazione dei sensori: le righe si allineano e il
+        # limit non tronca. Col "1m" fisso, da 14 giorni in su limit=20000 (ordine
+        # crescente, finestre vuote incluse) teneva solo i ~14 giorni più vecchi:
+        # colonne dosi/rabbocchi vuote, e centinaia di migliaia di finestre su Influx.
         ev_by_ts = {}
         def _add_ev(ts, key, val):
             ev_by_ts.setdefault(ts, {"dose": [], "source": "", "refill": ""})
@@ -1615,19 +1607,19 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
 
         for meas, kind in (("dosing_ph_before", "ph_before"), ("dosing_ph_after", "ph_after"),
                            ("dosing_ec_before", "ec_before"), ("dosing_ec_after", "ec_after")):
-            for s in (db.read_samples(measure=meas, start_from=start, aggr_window="1m",
+            for s in (db.read_samples(measure=meas, start_from=start, aggr_window=aggr,
                                       aggr_func="mean", limit=20000) or []):
                 if s[2] is not None and not math.isnan(s[2]):
                     _add_ev(s[1], "dose", kind)
-        for s in (db.read_samples(measure="dose_source", start_from=start, aggr_window="1m",
+        for s in (db.read_samples(measure="dose_source", start_from=start, aggr_window=aggr,
                                   aggr_func="max", limit=20000) or []):
             if s[2] is not None and not math.isnan(s[2]):
                 _add_ev(s[1], "source", "manual" if int(round(s[2])) == 1 else "auto")
-        for s in (db.read_samples(measure="refill_ph_down", start_from=start, aggr_window="1m",
+        for s in (db.read_samples(measure="refill_ph_down", start_from=start, aggr_window=aggr,
                                   aggr_func="sum", limit=20000) or []):
             if s[2] is not None and not math.isnan(s[2]) and s[2] > 0:
                 _add_ev(s[1], "refill", "ph_down")
-        for s in (db.read_samples(measure="refill_nutrients", start_from=start, aggr_window="1m",
+        for s in (db.read_samples(measure="refill_nutrients", start_from=start, aggr_window=aggr,
                                   aggr_func="sum", limit=20000) or []):
             if s[2] is not None and not math.isnan(s[2]) and s[2] > 0:
                 _add_ev(s[1], "refill", "nutrients")
@@ -2158,9 +2150,35 @@ def start_dosing(ph_value, ec_ms) -> bool:
         print("[DOSING] nessun dosaggio necessario")
         return False
 
+# RPC di spegnimento per pompa; dosaggio per primo (l'acido è il più pericoloso).
+_OFF_RPC = {"ph_down": "ph_down_off", "nutrients": "nutrients_off",
+            "irrigation": "stop_irrigation", "recirculation": "stop_recirculation",
+            "refill": "refill_off"}
+# Timeout corto: gli OFF girano sotto _fsm_lock (default del bridge: 10 s l'uno).
+_OFF_RPC_TIMEOUT_SEC = 3
+
+
+def _pumps_off(*pumps):
+    """Spegne ogni pompa nel suo try, 2 tentativi: un RPC fallito non salta
+    più gli altri (STOP ALL si fermava al primo errore lasciando accese le
+    pompe successive). pump_status va a False solo a OFF confermato, così la
+    UI mostra ON quelle non spente. Ritorna le pompe NON confermate."""
+    failed = []
+    for p in pumps:
+        for attempt in (1, 2):
+            try:
+                bridge.call(_OFF_RPC[p], timeout=_OFF_RPC_TIMEOUT_SEC)
+                set_pump(p, False)
+                break
+            except Exception as e:
+                print(f"[BRIDGE] {_OFF_RPC[p]} fallito ({attempt}/2): {e}")
+        else:
+            failed.append(p)
+    return failed
+
+
 def stop_all_dosing():
-    bridge.call("ph_down_off")
-    bridge.call("nutrients_off")
+    return _pumps_off("ph_down", "nutrients")
 
 
 # =============================================================
@@ -2208,8 +2226,6 @@ def _pid_decide(ph_value, ec_ms):
     Aggiorna `_last_pid_result` per la UI (anche in dry-run).
     """
     global _last_pid_result
-    _push_recent_reading(_ph_recent_readings, ph_value)
-    _push_recent_reading(_ec_recent_readings, ec_ms)
     sigma_ph = _sigma_of(_ph_recent_readings)
     sigma_ec = _sigma_of(_ec_recent_readings)
 
@@ -2388,7 +2404,11 @@ def main_loop():
 
     while True:
         try:
-            now_dt = get_current_time()
+            # Con una pompa accesa niente sync di rete/RTC: il loop si sveglia alla
+            # scadenza della dose e get_current_time() da offline bloccava ~5 s
+            # (NTP + HTTP, DNS senza timeout) PRIMA dello spegnimento — una dose
+            # da 2 s ne durava 7. In IDLE il sync in ritardo non costa nulla.
+            now_dt = time_manager.get_cached_time() if any(pump_status.values()) else get_current_time()
 
             # fix bug #5: purge irrigated_today — rimuove date più vecchie di ieri
             # per evitare crescita illimitata in sessioni multi-giorno.
@@ -2436,6 +2456,11 @@ def main_loop():
             _last_values.update(ph=ph_value, ec=ec_ms, temp=temperature_c,
                                 level=float_ok_bool, level_cm=level_cm,
                                 level_pct=level_pct, ts=time.time())
+            # Buffer σ del PID a OGNI lettura: riempito solo in _pid_decide (dopo il
+            # cooldown) prendeva 3 campioni a 15+ min l'uno dall'altro e misurava
+            # l'effetto delle dosi, non il rumore del sensore.
+            _push_recent_reading(_ph_recent_readings, ph_value)
+            _push_recent_reading(_ec_recent_readings, ec_ms)
 
             ts = int(datetime.datetime.now(tz).timestamp() * 1000)
 
@@ -2546,12 +2571,6 @@ def main_loop():
                         print(f"[FSM] IDLE: serve DOSING (tentativo {_dosing_attempts_since_irrigation + 1}/{MAX_DOSING_BEFORE_IRRIGATION})")
                         _dose_ph_before = float(ph_value)
                         _dose_ec_before = float(ec_ms)
-                        try:
-                            db.write_sample("dosing_ph_before", _dose_ph_before, ts)
-                            db.write_sample("dosing_ec_before", _dose_ec_before, ts)
-                            db.write_sample("dose_source", 0, ts)  # 0 = auto
-                        except Exception as e:
-                            print(f"[DB] dosing_before write fail: {e}")
                         # Fase 2: il PID calcola la decisione (anche in dry-run, per UI).
                         # Se pid_enabled e decide di dosare → usa il suo output.
                         # Altrimenti fallback alle soglie classiche di Fase 1.
@@ -2576,9 +2595,13 @@ def main_loop():
                         started = False
                         if pid_active_phys:
                             started = _start_pid_dose(pid_kind, pid_decision)
-                        if not started:
-                            # Fallback: soglie classiche (anche se PID dry-run abbiamo
-                            # comunque salvato i risultati in _last_pid_result per UI).
+                        # Soglie classiche SOLO col PID in dry-run. Col PID attivo il suo
+                        # rifiuto (cap orario, rumore σ, deadband, lockout, bottiglia) è
+                        # la decisione: prima qui si ricadeva su start_dosing() a durata
+                        # fissa, che guarda solo il lockout, e il cap orario e la guardia
+                        # rumore non valevano nulla.
+                        if not started and not pid_controller.is_enabled():
+                            # (in dry-run i risultati PID restano in _last_pid_result per UI)
                             if pid_decision is not None and pid_decision.get("dry_run"):
                                 print("[FSM] PID dry-run: uso soglie classiche per dosaggio reale.")
                             _dose_pid_kind = None
@@ -2587,6 +2610,15 @@ def main_loop():
                             started = start_dosing(ph_value, ec_ms)
                         # fix bug #2: entra in DOSING solo se una pompa è stata attivata
                         if started:
+                            # "before" su DB solo a pompa partita: scritti prima della
+                            # decisione, un rifiuto del PID lasciava nel CSV una dose
+                            # "auto" mai avvenuta (e il NaN "after" Influx lo scarta).
+                            try:
+                                db.write_sample("dosing_ph_before", _dose_ph_before, ts)
+                                db.write_sample("dosing_ec_before", _dose_ec_before, ts)
+                                db.write_sample("dose_source", 0, ts)  # 0 = auto
+                            except Exception as e:
+                                print(f"[DB] dosing_before write fail: {e}")
                             _dosing_attempts_since_irrigation += 1
                             enter_state(State.DOSING)
                             lcd_show_status(2)
@@ -2594,11 +2626,6 @@ def main_loop():
                             _dosing_attempts_since_irrigation += 1
                             last_dosing_ts = now_ts()  # evita retry immediato
                             print("[FSM] IDLE: condizione non trattabile → rimango IDLE")
-                            try:
-                                db.write_sample("dosing_ph_after", float('nan'), ts)
-                                db.write_sample("dosing_ec_after", float('nan'), ts)
-                            except Exception as e:
-                                print(f"[DB] dosing_after NaN write fail: {e}")
                             _dose_ph_before = None
                             _dose_ec_before = None
 
@@ -2710,12 +2737,13 @@ def main_loop():
                             _active_dose_pump = "ph_down"
                         elif pump_status.get("nutrients"):
                             _active_dose_pump = "nutrients"
-                        stop_all_dosing()
+                        if _active_dose_pump in stop_all_dosing():
+                            # Resta in DOSING: il prossimo giro ritenta l'OFF, e la
+                            # pompa è ancora ON in pump_status, quindi la si ritrova.
+                            raise RuntimeError(f"OFF {_active_dose_pump} non confermato")
                         # Tempo di pompa REALE (la pompa si accende subito prima di
                         # enter_state): è quello che è uscito dalla bottiglia.
                         _pump_on_sec = round(elapsed_in_state(), 1)
-                        set_pump("ph_down", False)
-                        set_pump("nutrients", False)
                         last_dosing_ts = now_ts()
                         # Registra consumo (decrementa livello bottiglia)
                         _dose_done.update(pump=_active_dose_pump, ml=None)
@@ -2730,10 +2758,13 @@ def main_loop():
                             except Exception as e:
                                 print(f"[LIQUIDS] register_dose auto fail: {e}")
                         # Fase 2: aggiorna rolling window 1h del PID (cap orario)
-                        if _dose_pid_kind is not None and _dose_active_ml is not None:
+                        # ml REALI (tempo di pompa effettivo × portata), non quelli
+                        # pianificati: un ritardo nello spegnimento va contato nel cap.
+                        _cap_ml = _dose_done["ml"] if _dose_done["ml"] is not None else _dose_active_ml
+                        if _dose_pid_kind is not None and _cap_ml is not None:
                             try:
                                 pid_controller.register_executed_dose(
-                                    _dose_pid_kind, _dose_active_ml
+                                    _dose_pid_kind, _cap_ml
                                 )
                             except Exception as e:
                                 print(f"[PID] register_executed_dose fail: {e}")

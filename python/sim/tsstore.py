@@ -49,7 +49,7 @@ class MockTimeSeriesStore:
     il formato reale di TimeSeriesStore).
     """
 
-    def __init__(self):
+    def __init__(self, retention_days: int = 7):  # firma del brick; SQLite non scade
         # Percorso preferito: <root>/data/sim_tsdata.db
         _here = os.path.dirname(os.path.abspath(__file__))
         _root = os.path.dirname(os.path.dirname(_here))
