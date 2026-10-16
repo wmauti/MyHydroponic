@@ -490,7 +490,7 @@ def _manual_busy():
 def _get_latest_sensors():
     """Legge sensori correnti per verifica safety."""
     try:
-        data = bridge.call("get_sensor_data")
+        data = _read_sensor_data()
         temp_c, ec_v, ph_mv, float_ok = [float(x) for x in data[:4]]
         ph_val = ph_sensor.read_PH(ph_mv, temp_c)
         ec_val = ec_from_voltage(ec_v, temp_c)
@@ -573,7 +573,8 @@ def on_manual_dose(pump: str, duration: str = ""):
         # automatico (header + pompe coerenti). Il main_loop si ferma finché
         # _manual_op_until è attivo; il thread _stop_manual_dose guiderà
         # DOSING→MIXING→IDLE.
-        _manual_op_until = time.time() + dose_sec + 2.0
+        t_on = time.time()
+        _manual_op_until = t_on + dose_sec + 2.0
         gen = _manual_op_gen           # cambia se arriva stop_all mentre il thread dorme
         _dose_pid_kind = None          # dose manuale: nessun PID supervisor
         _dose_active_sec = dose_sec    # countdown DOSING corretto in UI
@@ -611,6 +612,7 @@ def on_manual_dose(pump: str, duration: str = ""):
                 _manual_op_until = time.time() + MIXING_SEC + 10.0
                 if _pumps_off(pump):
                     print(f"[MANUAL] {pump} OFF NON confermato dopo {dose_sec}s — resta ON in UI")
+                    _dose_overrun[pump] = (t_on, dose_sec)   # se la spegne l'MCU: _on_mcu_cutoff
                 else:
                     print(f"[MANUAL] {pump} OFF dopo {dose_sec}s")
         except Exception as e:
@@ -1791,6 +1793,74 @@ pump_status = {
     "refill": False,
 }
 
+# 6a voce di get_sensor_data: attuatori spenti dal supervisore dello sketch
+# dall'ultima lettura (l'MCU la azzera a ogni chiamata). Bit i = ordine ACT_*
+# dello sketch; 0x80 = spenti per heartbeat perso, altrimenti per tempo max.
+_MCU_CUT_PUMPS = ("ph_down", "nutrients", "recirculation", "irrigation", "refill")
+_MCU_CUT_FAILSAFE = 0x80
+# Tetto MCU di accensione continua delle pompe di dosaggio (sketch: maxOnMs
+# 130000): nessuna dose può essere durata di più.
+MCU_DOSE_CAP_SEC = 130
+_PUMP_NAMES_IT = {"ph_down": "pH Down", "nutrients": "nutrienti", "recirculation": "ricircolo",
+                  "irrigation": "irrigazione", "refill": "valvola rabbocco"}
+# Pompa di dosaggio spenta dall'MCU in DOSING: pump_status è già False, il ramo
+# DOSING la usa per registrare i ml.
+_dose_cut_pump = None
+# Dose manuale con OFF non confermato: pump → (ts accensione, s già registrati).
+# Se poi la spegne l'MCU si registra la differenza; una nuova accensione la chiude.
+_dose_overrun = {}
+
+
+def _read_sensor_data():
+    """get_sensor_data + interventi del supervisore MCU. Tutti i chiamanti passano
+    di qui: la maschera la vede solo chi legge per primo. Firmware a 5 voci → 0."""
+    data = bridge.call("get_sensor_data")
+    mask = int(data[5]) if len(data) > 5 else 0
+    if mask:
+        _on_mcu_cutoff(mask)
+    return data
+
+
+def _on_mcu_cutoff(mask):
+    """L'MCU ha spento attuatori da solo: allinea pump_status, conta i ml veri
+    delle dosi interrotte e avvisa la UI."""
+    global _dose_cut_pump
+    cut = [p for i, p in enumerate(_MCU_CUT_PUMPS) if mask & (1 << i)]
+    failsafe = bool(mask & _MCU_CUT_FAILSAFE)
+    print(f"[MCU] supervisore: OFF {cut} "
+          f"({'heartbeat perso' if failsafe else 'tempo max di accensione'}), mask=0x{mask:02x}")
+    with _fsm_lock:
+        for p in cut:
+            if p in ("ph_down", "nutrients") and pump_status[p] and state == State.DOSING:
+                _dose_cut_pump = p
+            set_pump(p, False)
+    for p in cut:
+        ov = _dose_overrun.pop(p, None)
+        extra = min(time.time() - ov[0], MCU_DOSE_CAP_SEC) - ov[1] if ov else 0
+        if extra <= 0:
+            continue
+        # Bottiglia e cap orario PID devono contare l'acido uscito dopo l'OFF fallito.
+        try:
+            disp = liquids_manager.register_dose(p, extra, source="manual")
+            ml = disp.get("ml_dispensed") if disp else None
+            print(f"[MCU] {p}: +{extra:.0f}s oltre la dose manuale → {ml} ml")
+            if ml is not None:
+                pid_controller.register_executed_dose("ph" if p == "ph_down" else "ec", ml)
+                ui.send_message("liquids_update", liquids_manager.summary())
+        except Exception as e:
+            print(f"[LIQUIDS] register_dose sforamento fail: {e}")
+    why = ("Python non lo interrogava da oltre 180 s (failsafe)" if failsafe
+           else "tempo massimo di accensione superato, lo spegnimento non era arrivato")
+    try:
+        ui.send_message("alert", {
+            "kind": "mcu_cutoff",
+            "message": f"Alle {time_manager.get_cached_time().strftime('%H:%M')} l'MCU ha spento "
+                       f"da solo: {', '.join(_PUMP_NAMES_IT[p] for p in cut) or 'attuatori'}. "
+                       f"Motivo: {why}. Controlla l'impianto.",
+        })
+    except Exception:
+        pass
+
 # Timestamp avvio app
 _app_start_ts = time.time()
 
@@ -1953,6 +2023,8 @@ def now_ts():
     return time.time()
 
 def set_pump(name, on):
+    if on:
+        _dose_overrun.pop(name, None)
     pump_status[name] = on
     ui.send_message("pump_status", pump_status)
 
@@ -2384,7 +2456,7 @@ def main_loop():
     global _last_mcu_ok_ts, _mcu_healthy, _error_last_alert_ts, _last_recirc_hour
     global _dose_ph_before, _dose_ec_before, _pid_pending_queue
     # Fase 2: variabili dose corrente (PID o fallback soglie)
-    global _dose_pid_kind, _dose_active_sec, _dose_active_ml
+    global _dose_pid_kind, _dose_active_sec, _dose_active_ml, _dose_cut_pump
 
     _consecutive_errors = 0
 
@@ -2392,7 +2464,7 @@ def main_loop():
     # per evitare il bias "assume OK" dei primi FLOAT_DEBOUNCE_SAMPLES cicli.
     global _float_history
     try:
-        _seed_data = bridge.call("get_sensor_data")
+        _seed_data = _read_sensor_data()
         _seed_float = float(_seed_data[3]) if len(_seed_data) > 3 else 1.0
         _seed_ok = (_seed_float >= 0.5)
         _float_history = [_seed_ok] * FLOAT_DEBOUNCE_SAMPLES
@@ -2421,7 +2493,7 @@ def main_loop():
                     del irrigated_today[h]
 
             # 1. Richiesta sensori grezzi ad Arduino (RPC)
-            data = bridge.call("get_sensor_data")
+            data = _read_sensor_data()
             # RPC riuscita → MCU vivo
             _last_mcu_ok_ts = time.time()
             if not _mcu_healthy:
@@ -2430,7 +2502,7 @@ def main_loop():
                 # Senza questo la UI restava sul banner "MCU muto" fino al reload.
                 ui.send_message("mcu_status", {"healthy": True, "silence_sec": 0})
 
-            # Atteso: [temp_c, ec_v, ph_mv, float_ok, level_cm]
+            # Atteso: [temp_c, ec_v, ph_mv, float_ok, level_cm, cut_mask]
             temp_c, ec_v, ph_mv, float_ok = [float(x) for x in data[:4]]
 
             float_raw_ok = (float_ok >= 0.5)
@@ -2739,13 +2811,17 @@ def main_loop():
                             _active_dose_pump = "ph_down"
                         elif pump_status.get("nutrients"):
                             _active_dose_pump = "nutrients"
+                        elif _dose_cut_pump:
+                            _active_dose_pump = _dose_cut_pump   # spenta dall'MCU, già False
                         if _active_dose_pump in stop_all_dosing():
                             # Resta in DOSING: il prossimo giro ritenta l'OFF, e la
                             # pompa è ancora ON in pump_status, quindi la si ritrova.
                             raise RuntimeError(f"OFF {_active_dose_pump} non confermato")
+                        _dose_cut_pump = None
                         # Tempo di pompa REALE (la pompa si accende subito prima di
-                        # enter_state): è quello che è uscito dalla bottiglia.
-                        _pump_on_sec = round(elapsed_in_state(), 1)
+                        # enter_state): è quello che è uscito dalla bottiglia. Mai
+                        # oltre il tetto MCU: lì il supervisore l'ha spenta da solo.
+                        _pump_on_sec = round(min(elapsed_in_state(), MCU_DOSE_CAP_SEC), 1)
                         last_dosing_ts = now_ts()
                         # Registra consumo (decrementa livello bottiglia)
                         _dose_done.update(pump=_active_dose_pump, ml=None)

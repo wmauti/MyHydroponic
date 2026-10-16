@@ -240,7 +240,13 @@ static Actuator _act[ACT_COUNT] = {
     {Config::Pins::PUMP_IRRIGATION, 1900000UL, false, 0},
     {Config::Pins::VALVE_REFILL, 1900000UL, false, 0},
 };
-static volatile uint8_t _capTrippedMask = 0; // bit i: attuatore i spento per tempo max
+static volatile uint8_t _capTrippedMask = 0; // bit i: attuatore i spento per tempo max (lo consuma loop())
+// Stessi interventi per Python (6a voce di get_sensor_data). Maschera separata:
+// loop() azzera la sua ogni ~5 ms, Python legge ogni ≤120 s e non vedrebbe nulla.
+// bit i = attuatore i spento dal supervisore; CUT_FAILSAFE_BIT = causa heartbeat
+// perso (senza: tempo max di accensione).
+#define CUT_FAILSAFE_BIT 0x80u
+static volatile uint8_t _cutRpcMask = 0;
 
 // Ordine voluto, il supervisore può interrompere a metà: ON scrive il pin e POI
 // segna `on` (al peggio viene visto al tick dopo), OFF scrive il pin e poi
@@ -279,6 +285,7 @@ static void supervisorTick(struct k_work *)
     if (_act[i].on && (hbLost || now - _act[i].sinceMs > _act[i].maxOnMs))
     {
       actuatorSet(i, false);
+      _cutRpcMask |= (1u << i) | (hbLost ? CUT_FAILSAFE_BIT : 0u);
       if (!hbLost)
         _capTrippedMask |= (1u << i);
     }
@@ -369,7 +376,9 @@ static bool _readFloatDebounced()
 
 // array[0]: temp_c | array[1]: EC raw V | array[2]: pH raw mV
 // array[3]: 1.0=galleggiante OK 0.0=LOW | array[4]: distanza ultrasuoni cm (-1.0 se non valida)
-std::array<float, 5> get_sensor_data()
+// array[5]: attuatori spenti dal supervisore dall'ultima chiamata (_cutRpcMask,
+//           letta e azzerata qui; bit = ordine ACT_*, 0x80 = per heartbeat perso)
+std::array<float, 6> get_sensor_data()
 {
   // Heartbeat failsafe: Python è vivo e sta interrogando i sensori.
   _lastHeartbeatMs = millis();
@@ -396,7 +405,8 @@ std::array<float, 5> get_sensor_data()
   else
     LOGLN(levelCm, 1);
 
-  return {temp_c, rawECVoltage, rawPHVoltage, rawFloat ? 1.0f : 0.0f, levelCm};
+  uint8_t cut = __atomic_exchange_n(&_cutRpcMask, 0, __ATOMIC_RELAXED);
+  return {temp_c, rawECVoltage, rawPHVoltage, rawFloat ? 1.0f : 0.0f, levelCm, (float)cut};
 }
 
 // =============================================================
@@ -512,6 +522,8 @@ void loop()
   {
     _failsafeReported = false;
     LOGLN("[FAILSAFE] Heartbeat ripristinato: MPU di nuovo attivo.");
+    if (lcdReady)
+      oled_clear_msg(); // "MPU non risponde" ora sarebbe falso
   }
   uint8_t capped = __atomic_exchange_n(&_capTrippedMask, 0, __ATOMIC_RELAXED);
   if (capped)

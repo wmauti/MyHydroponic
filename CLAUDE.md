@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **MCU (STM32U585, C++ / Zephyr)** — `sketch/`. Real-time: reads sensors (temp NTC, pH, EC, float/ultrasonic level), drives 5 actuators (4 pumps + refill valve), OLED, RTC. Hardware-only, no business logic.
 - **MPU (Qualcomm QRB2210, Debian Linux, Python)** — `python/`. The brain: 8-state FSM, dosing/PID logic, time-series DB, REST + Socket.IO web UI.
 
-They talk over **Arduino Bridge RPC** (`Arduino_RouterBridge`). Python calls named functions registered with `Bridge.provide_safe(...)` in `sketch.ino` (e.g. `nutrients_on`, `start_irrigation`, `rtc_get_datetime`). That list of `provide_safe` calls (around `sketch/sketch.ino:449`) is the entire MCU↔Python contract — keep both sides in sync when changing it.
+They talk over **Arduino Bridge RPC** (`Arduino_RouterBridge`). Python calls named functions registered with `Bridge.provide_safe(...)` in `sketch.ino` (e.g. `nutrients_on`, `start_irrigation`, `rtc_get_datetime`). That list of `provide_safe` calls (around `sketch/sketch.ino:459`) is the entire MCU↔Python contract — keep both sides in sync when changing it. `get_sensor_data` returns 6 floats: `temp_c, ec_v, ph_mv, float_ok, level_cm, cut_mask` (Python also accepts the old 5-element firmware, mask = 0).
 
 UI copy is Italian; engineering terms (FSM state names, `pH Down`, `DOSING`) stay English. See `PRODUCT.md` for the design bar — instrument-grade, Grafana-like, no decorative animation.
 
@@ -36,7 +36,7 @@ SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
 
 **Concurrency**: HTTP handlers (manual dose, config saves) run on a different thread from `main_loop()`. `_fsm_lock` guards every state transition and pump activation; it is acquired only around critical sections, **never held during `sleep`**. Manual operations set `_manual_op_until` — while it's in the future, `main_loop()` yields and lets the manual thread drive `DOSING→MIXING→IDLE` so the header/pumps stay coherent.
 
-**MCU failsafe ↔ Python heartbeat contract.** A supervisor on the Zephyr system workqueue (cooperative priority, runs every 1 s even if `loop()` is stuck) enforces two rules: if no `get_sensor_data` arrives for `FAILSAFE_TIMEOUT_MS` (180s) it kills all actuators — only that RPC refreshes the heartbeat, the others don't; and each actuator has a max *continuous* ON time (130 s for the dosing pumps, 1900 s for irrigation, recirculation and refill valve). Python's sensor `interval` (config `timings.interval`, max 120s) is the heartbeat. **Never let the effective Python loop interval approach 180s** or the MCU will trip mid-operation, and **keep Python's durations under the MCU caps** (dose ≤120 s, the others ≤1800 s) or the MCU cuts them short. All actuator pin writes go through `actuatorSet()`. The hardware IWDG is unavailable (no watchdog driver in the Zephyr build) — this supervisor is the only one. Sketch logging is off (`MCU_LOG 0`): every `Monitor` print is a bridge RPC with no timeout.
+**MCU failsafe ↔ Python heartbeat contract.** A supervisor on the Zephyr system workqueue (cooperative priority, runs every 1 s even if `loop()` is stuck) enforces two rules: if no `get_sensor_data` arrives for `FAILSAFE_TIMEOUT_MS` (180s) it kills all actuators — only that RPC refreshes the heartbeat, the others don't; and each actuator has a max *continuous* ON time (130 s for the dosing pumps, 1900 s for irrigation, recirculation and refill valve). Python's sensor `interval` (config `timings.interval`, max 120s) is the heartbeat. **Never let the effective Python loop interval approach 180s** or the MCU will trip mid-operation, and **keep Python's durations under the MCU caps** (dose ≤120 s, the others ≤1800 s) or the MCU cuts them short. All actuator pin writes go through `actuatorSet()`. Supervisor cut-offs reach Python as `cut_mask` (bit i = `ACT_*` order: ph_down, nutrients, recirculation, irrigation, refill; `0x80` = cause heartbeat failsafe, else max ON time). The MCU clears it on every call, in a mask separate from the `_capTrippedMask` that `loop()` consumes, so every Python read goes through `_read_sensor_data()` → `_on_mcu_cutoff()`: `pump_status` → False, ml billed with the real pump time (≤130 s), `mcu_cutoff` banner in the UI. OLED messages hold 150 s (`_OLED_MSG_HOLD_MS`) instead of being redrawn away by the slides. The hardware IWDG is unavailable (no watchdog driver in the Zephyr build) — this supervisor is the only one. Sketch logging is off (`MCU_LOG 0`): every `Monitor` print is a bridge RPC with no timeout.
 
 **Time is hardware and unreliable.** `time_manager.py` layers internet (timeapi.io) → RTC (DS1302) → extrapolation → system clock. Network sync is **blocking up to ~5s**, so HTTP handlers must call `time_manager.get_cached_time()` (no I/O), never `get_current_time()`. After a failed net sync it backs off `NET_RETRY_AFTER_FAIL_SEC`. If the RTC battery (CR2032) dies, year reads < 2025 and the FSM pauses showing "ORA NON VALIDA" — fix via `/api/set_time/...`.
 
@@ -150,7 +150,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── sim/                  — SIM_MODE mocks for arduino.* libs (no hardware)
 │   │   ├── __init__.py
 │   │   ├── app.py            — MockApp (App.run shim)
-│   │   ├── bridge.py         — MockBridge (sensor drift + actuator effects)
+│   │   ├── bridge.py         — MockBridge (sensor drift + actuator effects; SIM_CUTOFF_MASK/SIM_CUTOFF_AT_SEC fingono un taglio del supervisore MCU)
 │   │   ├── tsstore.py        — MockTimeSeriesStore (int-ms timestamps)
 │   │   └── webui.py          — MockWebUI
 │   ├── .venv/                — generated: local SIM virtualenv
@@ -158,12 +158,12 @@ caches: add the folder line; don't enumerate inside.
 │   └── .claude-flow/         — generated: claude-flow per-dir artifacts
 │
 ├── sketch/                   — MCU firmware (STM32U585, C++/Zephyr), hardware only
-│   ├── sketch.ino            — main firmware; Bridge.provide_safe() contract (~line 449), supervisore attuatori, MCU_LOG
+│   ├── sketch.ino            — main firmware; Bridge.provide_safe() contract (~line 459), supervisore attuatori, MCU_LOG
 │   ├── sketch.yaml           — App Lab profile/libs (fqbn arduino:zephyr:unoq)
 │   ├── ds1302.h              — vendored DS1302 RTC driver
 │   ├── ntc_temp.h            — vendored NTC temperature driver
 │   ├── ssd1306_i2c_min.h     — vendored SSD1306 OLED driver (minimal)
-│   ├── oled_display.h        — OLED display helpers
+│   ├── oled_display.h        — OLED display helpers (slide + messaggi che restano 150 s)
 │   ├── ultrasonic_level.h    — vendored ultrasonic level driver (ULTRASONIC_DEBUG=1 per diagnosi RX)
 │   └── .claude-flow/         — generated: claude-flow per-dir artifacts
 │

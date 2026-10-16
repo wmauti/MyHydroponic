@@ -49,6 +49,10 @@
 #define _CONTENT_TOP     18
 #define _CONTENT_H       46
 #define _OLED_REFRESH_MS 500    // refresh statico ogni 500ms (2 FPS, era ~10 FPS)
+// Un messaggio (FAILSAFE, POMPA OFF, ORA NON VALIDA) blocca le slide per questo
+// tempo: più dell'intervallo max di Python (120 s), così chi lo ripete a ogni
+// ciclo lo tiene su di continuo. Scade da solo: Python non chiama oled_clear_msg.
+#define _OLED_MSG_HOLD_MS 150000UL
 
 static SSD1306I2CMin _oled(OLED_W, OLED_H, &Wire, OLED_RESET);
 
@@ -56,6 +60,8 @@ static SSD1306I2CMin _oled(OLED_W, OLED_H, &Wire, OLED_RESET);
 static uint8_t  _currentSlide = 0;
 static uint32_t _slideTimer   = 0;
 static uint32_t _lastRefreshMs = 0;   // per limitare refresh statico
+static bool     _msgOn    = false;    // messaggio a schermo, slide sospese
+static uint32_t _msgSince = 0;
 
 // Ora RTC (aggiornata via oled_set_rtc_time)
 static uint8_t _rtcH = 0, _rtcM = 0, _rtcS = 0;
@@ -305,6 +311,9 @@ static void oled_update_sensors(float temp_c, float ph, float ec_us, bool float_
  * Scrive un messaggio testuale nell'area contenuto (riga 1).
  */
 static void oled_show_msg1(const String& text) {
+  if (!_msgOn) _oledFill(_CONTENT_TOP, _CONTENT_H);  // via la slide sotto il messaggio
+  _msgOn = true;
+  _msgSince = millis();
   _oledFill(_CONTENT_TOP, 8);
   _oledText(_CONTENT_TOP, text.c_str());
   _safeDisplay();
@@ -314,6 +323,9 @@ static void oled_show_msg1(const String& text) {
  * Scrive un messaggio testuale nell'area contenuto (riga 2).
  */
 static void oled_show_msg2(const String& text) {
+  if (!_msgOn) _oledFill(_CONTENT_TOP, _CONTENT_H);
+  _msgOn = true;
+  _msgSince = millis();
   _oledFill(_CONTENT_TOP + 8, 8);
   _oledText(_CONTENT_TOP + 8, text.c_str());
   _safeDisplay();
@@ -323,6 +335,7 @@ static void oled_show_msg2(const String& text) {
  * Ripristina la slide corrente dopo un messaggio.
  */
 static void oled_clear_msg() {
+  _msgOn = false;
   _oledFill(_CONTENT_TOP, _CONTENT_H);
   _drawSlide(_currentSlide, _CONTENT_TOP);
   _safeDisplay();
@@ -381,6 +394,20 @@ static bool oled_healthCheck() {
  */
 static void oled_tick() {
   uint32_t now = millis();
+
+  // Messaggio attivo: area contenuti intoccata, solo ora e stato.
+  if (_msgOn) {
+    if (now - _msgSince < _OLED_MSG_HOLD_MS) {
+      if (now - _lastRefreshMs >= _OLED_REFRESH_MS) {
+        _updateHeader();
+        _updateStateZone();
+        _safeDisplay();
+        _lastRefreshMs = millis();
+      }
+      return;
+    }
+    _msgOn = false;  // scaduto: il ramo qui sotto ridisegna la slide
+  }
 
   // Cambio slide istantaneo ogni _SLIDE_HOLD_MS
   if (now - _slideTimer >= _SLIDE_HOLD_MS) {

@@ -56,6 +56,11 @@ class MockBridge:
         # esercitare il rabbocco a impulsi senza aspettare l'evaporazione.
         self._level_cm = float(os.environ.get("SIM_LEVEL_CM", 12.0))
         self._refill_broken = os.environ.get("SIM_REFILL_BROKEN") == "1"
+        # Supervisore MCU (6a voce di get_sensor_data): SIM_CUTOFF_MASK (bit = ordine
+        # ACT_* dello sketch, 0x80 = failsafe) viene restituita UNA volta dopo
+        # SIM_CUTOFF_AT_SEC, non alla lettura di avvio: così la UI aperta la vede.
+        self._cutoff_mask = int(os.environ.get("SIM_CUTOFF_MASK", "0"), 0)
+        self._cutoff_at = self._t0 + float(os.environ.get("SIM_CUTOFF_AT_SEC", 60))
 
     # ── modello fisico ──────────────────────────────────────────────────
     def _update_physics(self):
@@ -128,7 +133,16 @@ e deriva naturale. Chiamato automaticamente da ogni RPC."""
             # Ultrasuoni: distanza in cm + piccolo rumore di misura
             level_cm = self._level_cm + random.gauss(0, 0.15)
 
-            return [temp_c, ec_v, ph_mv, float_ok, round(level_cm, 1)]
+            # Letta e azzerata come sull'MCU; gli attuatori tagliati smettono di agire.
+            cut = 0
+            if self._cutoff_mask and time.time() >= self._cutoff_at:
+                cut, self._cutoff_mask = self._cutoff_mask, 0
+                for bit, attr in ((0, "_ph_down_on"), (1, "_nutrients_on"),
+                                  (3, "_irrigation_on"), (4, "_refill_on")):
+                    if cut & (1 << bit):
+                        setattr(self, attr, False)
+
+            return [temp_c, ec_v, ph_mv, float_ok, round(level_cm, 1), float(cut)]
 
         # ── RTC ──────────────────────────────────────────────────────────
         elif name == "rtc_get_datetime":
