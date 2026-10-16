@@ -1873,7 +1873,9 @@ fsm_log.record(state.name, int(datetime.datetime.now(tz).timestamp() * 1000))
 _T = CFG["timings"]
 STARTUP_SETTLING_SEC         = _T["startup_settling_sec"]
 REFILL_TIMEOUT_SEC           = _T["refill_timeout_sec"]   # budget TOTALE valvola aperta
-REFILL_PULSE_SEC             = _T["refill_pulse_sec"]
+# Tetto 1800 s come refill_timeout_sec: l'MCU spegne da sé la valvola dopo 1900 s
+# di apertura continua (supervisore nello sketch), un impulso più lungo verrebbe troncato.
+REFILL_PULSE_SEC             = max(1, min(int(_T["refill_pulse_sec"]), 1800))
 REFILL_SETTLE_SEC            = _T["refill_settle_sec"]
 
 # Stato del rabbocco a impulsi. Dopo un'irrigazione una parte dell'acqua resta nei vasi

@@ -231,8 +231,8 @@ static bool _safeDisplay() {
   uint8_t err = Wire.endTransmission();
   if (err != 0) {
     // I2C bus bloccato o OLED non risponde
-    Monitor.print(F("[OLED] I2C err="));
-    Monitor.println(err);
+    LOG(F("[OLED] I2C err="));
+    LOGLN(err);
     return false;
   }
   _oled.display();
@@ -358,7 +358,7 @@ static bool oled_healthCheck() {
   Wire.beginTransmission(OLED_ADDR);
   if (Wire.endTransmission() == 0) return true;
 
-  Monitor.println(F("[OLED] Health check FAIL → recovery I2C"));
+  LOGLN(F("[OLED] Health check FAIL → recovery I2C"));
   _recoverI2C();
 
   // Tenta re-init display
@@ -367,10 +367,10 @@ static bool oled_healthCheck() {
     _repairFixedZones();
     _oled.display();
     _slideTimer = millis();
-    Monitor.println(F("[OLED] Re-init OK"));
+    LOGLN(F("[OLED] Re-init OK"));
     return true;
   }
-  Monitor.println(F("[OLED] Re-init FALLITO"));
+  LOGLN(F("[OLED] Re-init FALLITO"));
   return false;
 }
 

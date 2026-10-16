@@ -1,12 +1,25 @@
 #include <Arduino_RouterBridge.h>
+
+// Log su Monitor: 0 in produzione. Senza un client monitor collegato ogni
+// print è un RPC (mon/connected) che aspetta la risposta senza timeout:
+// get_sensor_data ne faceva ~22 per heartbeat (un float = una write per cifra),
+// e se il seriale si impianta il thread resta fermo lì. Serial è un alias di
+// Monitor: usarlo non cambia nulla. Definite prima di oled_display.h, che le usa.
+#ifndef MCU_LOG
+#  define MCU_LOG 0
+#endif
+#define LOG(...)   do { if (MCU_LOG) Monitor.print(__VA_ARGS__); } while (0)
+#define LOGLN(...) do { if (MCU_LOG) Monitor.println(__VA_ARGS__); } while (0)
+
 #include <array>
 #include <Wire.h>
 #include "oled_display.h" // driver OLED SSD1306 128x64 I2C locale
 #include "ds1302.h"       // mini driver RTC DS1302 (3-wire)
 #include "ntc_temp.h"     // NTC 10k: lookup, EMA, media mobile
 #include "ultrasonic_level.h" // sensore livello UART SEAFRONT (D0/D1, non bloccante)
-// NOTA: watchdog hardware (IWDG) non accessibile da userspace Zephyr su UNO Q.
-// Uso software watchdog lato Python (vedi main.py: MCU_HEALTH_TIMEOUT_SEC).
+// NOTA: watchdog hardware (IWDG) non disponibile: il build Zephyr della UNO Q
+// non include un driver watchdog. L'unica protezione lato MCU è il supervisore
+// attuatori qui sotto (workqueue di sistema).
 
 bool lcdReady = false;
 
@@ -16,16 +29,17 @@ bool lcdReady = false;
 // blocca mentre una pompa è accesa, il pin resta LOW e la pompa continua a
 // girare → rischio allagamento / sovradosaggio acido. Python chiama
 // get_sensor_data ad ogni ciclo della FSM (ogni `interval`, ora limitato a
-// max 120s lato Python): la usiamo come heartbeat. Se non arriva NESSUNA RPC
-// entro FAILSAFE_TIMEOUT_MS l'MCU spegne TUTTI gli attuatori in autonomia
-// (lo stato "spento" è quello sicuro). Quando Python torna a rispondere il
-// flag si resetta; sarà la FSM Python a riaccendere ciò che serve.
+// max 120s lato Python): è l'heartbeat, e SOLO lei lo rinnova (gli altri RPC
+// no). Senza heartbeat per FAILSAFE_TIMEOUT_MS il supervisore spegne tutti gli
+// attuatori (lo stato "spento" è quello sicuro); quando Python torna a
+// rispondere sarà la sua FSM a riaccendere ciò che serve.
 #ifndef FAILSAFE_TIMEOUT_MS
 #  define FAILSAFE_TIMEOUT_MS 180000UL   // 180s > max sensor interval Python (120s)
 #endif
-static uint32_t _lastHeartbeatMs = 0;
-static bool     _heartbeatSeen   = false;  // armato solo dopo la 1a RPC da Python
-static bool     _failsafeTripped = false;
+// volatile: scritte dal thread che serve gli RPC, lette dal supervisore.
+static volatile uint32_t _lastHeartbeatMs = 0;
+static volatile bool     _heartbeatSeen   = false;  // armato solo dopo la 1a RPC da Python
+static volatile bool     _failsafeTripped = false;
 
 // =============================================================
 // CONFIGURAZIONE HARDWARE
@@ -63,12 +77,12 @@ void oledInit()
   if (oled_begin())
   {
     lcdReady = true;
-    Monitor.println("OLED OK (0x3C)");
+    LOGLN("OLED OK (0x3C)");
   }
   else
   {
     lcdReady = false;
-    Monitor.println("[OLED] Init ERRORE: nessun dispositivo SSD1306 trovato.");
+    LOGLN("[OLED] Init ERRORE: nessun dispositivo SSD1306 trovato.");
   }
 }
 
@@ -86,9 +100,9 @@ static void oledEnsureReady(const char *ctx)
   if (_lastReinitMs != 0 && (now - _lastReinitMs) < 60000UL)
     return;
   _lastReinitMs = now;
-  Monitor.print("[OLED] Non pronto, reinit (");
-  Monitor.print(ctx);
-  Monitor.println(")");
+  LOG("[OLED] Non pronto, reinit (");
+  LOG(ctx);
+  LOGLN(")");
   oledInit();
 }
 
@@ -148,53 +162,53 @@ void rtc_set_datetime(int32_t year, int32_t month, int32_t day,
 {
   if (year < 2000 || year > 2099)
   {
-    Monitor.print(F("[RTC] year fuori range: "));
-    Monitor.println(year);
+    LOG(F("[RTC] year fuori range: "));
+    LOGLN(year);
     return;
   }
   if (month < 1 || month > 12)
   {
-    Monitor.print(F("[RTC] month fuori range: "));
-    Monitor.println(month);
+    LOG(F("[RTC] month fuori range: "));
+    LOGLN(month);
     return;
   }
   if (day < 1 || day > 31)
   {
-    Monitor.print(F("[RTC] day fuori range: "));
-    Monitor.println(day);
+    LOG(F("[RTC] day fuori range: "));
+    LOGLN(day);
     return;
   }
   if (hour < 0 || hour > 23)
   {
-    Monitor.print(F("[RTC] hour fuori range: "));
-    Monitor.println(hour);
+    LOG(F("[RTC] hour fuori range: "));
+    LOGLN(hour);
     return;
   }
   if (minute < 0 || minute > 59)
   {
-    Monitor.print(F("[RTC] minute fuori range: "));
-    Monitor.println(minute);
+    LOG(F("[RTC] minute fuori range: "));
+    LOGLN(minute);
     return;
   }
   if (second < 0 || second > 59)
   {
-    Monitor.print(F("[RTC] second fuori range: "));
-    Monitor.println(second);
+    LOG(F("[RTC] second fuori range: "));
+    LOGLN(second);
     return;
   }
 
-  Monitor.print(F("[RTC] set: "));
-  Monitor.print(year);
-  Monitor.print('-');
-  Monitor.print(month);
-  Monitor.print('-');
-  Monitor.print(day);
-  Monitor.print(' ');
-  Monitor.print(hour);
-  Monitor.print(':');
-  Monitor.print(minute);
-  Monitor.print(':');
-  Monitor.println(second);
+  LOG(F("[RTC] set: "));
+  LOG(year);
+  LOG('-');
+  LOG(month);
+  LOG('-');
+  LOG(day);
+  LOG(' ');
+  LOG(hour);
+  LOG(':');
+  LOG(minute);
+  LOG(':');
+  LOGLN(second);
 
   DS1302_Time t = {(uint16_t)year, (uint8_t)month, (uint8_t)day,
                    (uint8_t)hour, (uint8_t)minute, (uint8_t)second};
@@ -205,65 +219,122 @@ void rtc_set_datetime(int32_t year, int32_t month, int32_t day,
 // POMPE / VALVOLA - CALLBACK
 // =============================================================
 
+// Ogni scrittura sui pin degli attuatori passa da actuatorSet(): così `on` e
+// `sinceMs` sono sempre veri e il supervisore sa cosa è acceso e da quanto.
+// maxOnMs: tetto di accensione CONTINUA, sopra i massimi che Python valida
+// (dose 120 s; irrigazione, ricircolo/mixing, impulso e budget rabbocco 1800 s).
+// L'heartbeat dice che Python è vivo, non che la pompa debba essere accesa: un
+// OFF perso (RPC fallita, stop manuale non riuscito) la lasciava girare.
+struct Actuator
+{
+  uint8_t pin;
+  uint32_t maxOnMs;
+  volatile bool on;
+  volatile uint32_t sinceMs;
+};
+enum { ACT_PH_DOWN, ACT_NUTRIENTS, ACT_RECIRC, ACT_IRRIGATION, ACT_REFILL, ACT_COUNT };
+static Actuator _act[ACT_COUNT] = {
+    {Config::Pins::PUMP_PH_DOWN, 130000UL, false, 0},
+    {Config::Pins::PUMP_NUTRIENTS, 130000UL, false, 0},
+    {Config::Pins::PUMP_RECIRCULATION, 1900000UL, false, 0},
+    {Config::Pins::PUMP_IRRIGATION, 1900000UL, false, 0},
+    {Config::Pins::VALVE_REFILL, 1900000UL, false, 0},
+};
+static volatile uint8_t _capTrippedMask = 0; // bit i: attuatore i spento per tempo max
+
+// Ordine voluto, il supervisore può interrompere a metà: ON scrive il pin e POI
+// segna `on` (al peggio viene visto al tick dopo), OFF scrive il pin e poi
+// azzera. Un ON ripetuto mentre è già acceso non riparte da zero.
+static void actuatorSet(uint8_t i, bool on)
+{
+  Actuator &a = _act[i];
+  digitalWrite(a.pin, on ? LOW : HIGH); // active-LOW
+  if (!on)
+    a.on = false;
+  else if (!a.on)
+  {
+    a.sinceMs = millis();
+    a.on = true;
+  }
+}
+
+// Supervisore: gira ogni 1 s sulla workqueue di sistema. Prima il failsafe
+// stava in loop(), che può restare fermo per sempre in un print su Monitor o in
+// un RPC servito dal thread principale: l'unico watchdog spariva proprio quando
+// serviva. La workqueue ha priorità cooperativa (-1, CPU singola): prelaziona il
+// thread principale e quello del bridge, quindi gira anche con loop() bloccato.
+// Qui SOLO digitalWrite e flag — niente Monitor/I2C/bridge, che bloccherebbero
+// tutto il sistema; il report lo fa loop(). Niente latch: a ogni tick si
+// rivaluta, quindi un ON arrivato senza heartbeat viene rispento.
+static struct k_work_delayable _supervisorWork;
+
+static void supervisorTick(struct k_work *)
+{
+  uint32_t now = millis();
+  bool hbLost = _heartbeatSeen && (now - _lastHeartbeatMs > FAILSAFE_TIMEOUT_MS);
+  if (hbLost)
+    _failsafeTripped = true;
+  for (uint8_t i = 0; i < ACT_COUNT; i++)
+  {
+    if (_act[i].on && (hbLost || now - _act[i].sinceMs > _act[i].maxOnMs))
+    {
+      actuatorSet(i, false);
+      if (!hbLost)
+        _capTrippedMask |= (1u << i);
+    }
+  }
+  k_work_schedule(&_supervisorWork, K_MSEC(1000));
+}
+
 void startIrrigation()
 {
-  digitalWrite(Config::Pins::PUMP_IRRIGATION, LOW);
-  Monitor.println("Irrigation ON");
+  actuatorSet(ACT_IRRIGATION, true);
+  LOGLN("Irrigation ON");
 }
 void stopIrrigation()
 {
-  digitalWrite(Config::Pins::PUMP_IRRIGATION, HIGH);
-  Monitor.println("Irrigation OFF");
+  actuatorSet(ACT_IRRIGATION, false);
+  LOGLN("Irrigation OFF");
 }
 void phDownOn()
 {
-  digitalWrite(Config::Pins::PUMP_PH_DOWN, LOW);
-  Monitor.println("pH-down ON");
+  actuatorSet(ACT_PH_DOWN, true);
+  LOGLN("pH-down ON");
 }
 void phDownOff()
 {
-  digitalWrite(Config::Pins::PUMP_PH_DOWN, HIGH);
-  Monitor.println("pH-down OFF");
+  actuatorSet(ACT_PH_DOWN, false);
+  LOGLN("pH-down OFF");
 }
 void nutrientsOn()
 {
-  digitalWrite(Config::Pins::PUMP_NUTRIENTS, LOW);
-  Monitor.println("Nutrients ON");
+  actuatorSet(ACT_NUTRIENTS, true);
+  LOGLN("Nutrients ON");
 }
 void nutrientsOff()
 {
-  digitalWrite(Config::Pins::PUMP_NUTRIENTS, HIGH);
-  Monitor.println("Nutrients OFF");
+  actuatorSet(ACT_NUTRIENTS, false);
+  LOGLN("Nutrients OFF");
 }
 void recirculationOn()
 {
-  digitalWrite(Config::Pins::PUMP_RECIRCULATION, LOW);
-  Monitor.println("Recirc ON");
+  actuatorSet(ACT_RECIRC, true);
+  LOGLN("Recirc ON");
 }
 void recirculationOff()
 {
-  digitalWrite(Config::Pins::PUMP_RECIRCULATION, HIGH);
-  Monitor.println("Recirc OFF");
+  actuatorSet(ACT_RECIRC, false);
+  LOGLN("Recirc OFF");
 }
 void refillValveOn()
 {
-  digitalWrite(Config::Pins::VALVE_REFILL, LOW);
-  Monitor.println("Refill ON");
+  actuatorSet(ACT_REFILL, true);
+  LOGLN("Refill ON");
 }
 void refillValveOff()
 {
-  digitalWrite(Config::Pins::VALVE_REFILL, HIGH);
-  Monitor.println("Refill OFF");
-}
-
-// Spegne TUTTI gli attuatori (stato sicuro). Usato dal failsafe watchdog.
-static void allActuatorsOff()
-{
-  digitalWrite(Config::Pins::PUMP_PH_DOWN, HIGH);
-  digitalWrite(Config::Pins::PUMP_NUTRIENTS, HIGH);
-  digitalWrite(Config::Pins::PUMP_RECIRCULATION, HIGH);
-  digitalWrite(Config::Pins::PUMP_IRRIGATION, HIGH);
-  digitalWrite(Config::Pins::VALVE_REFILL, HIGH);
+  actuatorSet(ACT_REFILL, false);
+  LOGLN("Refill OFF");
 }
 
 // =============================================================
@@ -303,11 +374,7 @@ std::array<float, 5> get_sensor_data()
   // Heartbeat failsafe: Python è vivo e sta interrogando i sensori.
   _lastHeartbeatMs = millis();
   _heartbeatSeen   = true;
-  if (_failsafeTripped)
-  {
-    _failsafeTripped = false;
-    Monitor.println("[FAILSAFE] Heartbeat ripristinato: MPU di nuovo attivo.");
-  }
+  _failsafeTripped = false; // il report del ripristino lo fa loop()
 
   float temp_c = ntc_getAverage();
   bool rawFloat = _readFloatDebounced();
@@ -315,19 +382,19 @@ std::array<float, 5> get_sensor_data()
   float rawPHVoltage = analogRead(Config::Pins::SENSOR_PH) * (Config::Params::VOLTAGE_REFERENCE / (float)Config::Params::ADC_MAX) * 1000.0f;
   float levelCm = ultrasonic_getDistance(); // cache aggiornata in loop() (non bloccante)
 
-  Monitor.print("T:");
-  Monitor.print(temp_c);
-  Monitor.print(" EC:");
-  Monitor.print(rawECVoltage, 3);
-  Monitor.print(" pH_mV:");
-  Monitor.print(rawPHVoltage, 1);
-  Monitor.print(" Float:");
-  Monitor.print(rawFloat ? "OK" : "LOW");
-  Monitor.print(" Level_cm:");
+  LOG("T:");
+  LOG(temp_c);
+  LOG(" EC:");
+  LOG(rawECVoltage, 3);
+  LOG(" pH_mV:");
+  LOG(rawPHVoltage, 1);
+  LOG(" Float:");
+  LOG(rawFloat ? "OK" : "LOW");
+  LOG(" Level_cm:");
   if (levelCm < 0.0f)
-    Monitor.println("n/d");
+    LOGLN("n/d");
   else
-    Monitor.println(levelCm, 1);
+    LOGLN(levelCm, 1);
 
   return {temp_c, rawECVoltage, rawPHVoltage, rawFloat ? 1.0f : 0.0f, levelCm};
 }
@@ -344,29 +411,30 @@ void setup()
   ds1302_init();
   if (ds1302_isHalted())
   {
-    Monitor.println("[RTC] Clock Halt rilevato, avvio clock.");
+    LOGLN("[RTC] Clock Halt rilevato, avvio clock.");
     ds1302_start();
   }
   else
   {
-    Monitor.println("[RTC] OK");
+    LOGLN("[RTC] OK");
   }
 
   analogReadResolution(14);
 
   pinMode(Config::Pins::SENSOR_FLOAT, INPUT_PULLUP);
-  pinMode(Config::Pins::PUMP_PH_DOWN, OUTPUT);
-  pinMode(Config::Pins::PUMP_NUTRIENTS, OUTPUT);
-  pinMode(Config::Pins::PUMP_RECIRCULATION, OUTPUT);
-  pinMode(Config::Pins::PUMP_IRRIGATION, OUTPUT);
-  pinMode(Config::Pins::VALVE_REFILL, OUTPUT);
 
-  // Tutto spento all'avvio (logica attiva-bassa)
-  digitalWrite(Config::Pins::PUMP_PH_DOWN, HIGH);
-  digitalWrite(Config::Pins::PUMP_NUTRIENTS, HIGH);
-  digitalWrite(Config::Pins::PUMP_RECIRCULATION, HIGH);
-  digitalWrite(Config::Pins::PUMP_IRRIGATION, HIGH);
-  digitalWrite(Config::Pins::VALVE_REFILL, HIGH);
+  // Tutto spento all'avvio (logica attiva-bassa). pinMode(OUTPUT) nel core
+  // Zephyr configura il pin già LOW = acceso: OFF subito dopo ogni pinMode,
+  // non dopo averli configurati tutti.
+  for (uint8_t i = 0; i < ACT_COUNT; i++)
+  {
+    pinMode(_act[i].pin, OUTPUT);
+    actuatorSet(i, false);
+  }
+
+  // Supervisore attivo prima di registrare gli RPC: nessun ON senza tetto.
+  k_work_init_delayable(&_supervisorWork, supervisorTick);
+  k_work_schedule(&_supervisorWork, K_MSEC(1000));
 
   // Inizializza NTC a 25 °C e prima lettura immediata
   ntc_init(250);
@@ -396,7 +464,7 @@ void setup()
   Bridge.provide_safe("oled_push_sensors", oledPushSensors);
   Bridge.provide_safe("rtc_get_datetime", rtc_get_datetime);
   Bridge.provide_safe("rtc_set_datetime", rtc_set_datetime);
-  Monitor.println("[Bridge] Callback RPC registrate.");
+  LOGLN("[Bridge] Callback RPC registrate.");
 
   // Sensore livello a ultrasuoni (UART su D0/D1 — vedi ultrasonic_level.h)
   ultrasonic_init();
@@ -412,7 +480,7 @@ void setup()
     oled_clear(); // ridisegna il frame con le slide
   }
 
-  Monitor.println("[Sistema] Pronto.");
+  LOGLN("[Sistema] Pronto.");
 }
 
 // =============================================================
@@ -426,18 +494,34 @@ void loop()
   // Aggiorna il sensore livello a ultrasuoni (trigger periodico + parsing UART)
   ultrasonic_loopUpdate();
 
-  // Failsafe watchdog: se Python (MPU) non interroga i sensori entro il timeout,
-  // spegni tutti gli attuatori in autonomia (vedi nota in cima al file).
-  if (_heartbeatSeen && !_failsafeTripped &&
-      (millis() - _lastHeartbeatMs > FAILSAFE_TIMEOUT_MS))
+  // Report degli interventi del supervisore (lo spegnimento l'ha già fatto lui,
+  // anche con loop() bloccato): qui solo log e OLED, che il supervisore non può
+  // toccare.
+  static bool _failsafeReported = false;
+  if (_failsafeTripped && !_failsafeReported)
   {
-    allActuatorsOff();
-    _failsafeTripped = true;
-    Monitor.println("[FAILSAFE] Nessuna RPC da Python oltre il timeout: attuatori OFF.");
+    _failsafeReported = true;
+    LOGLN("[FAILSAFE] Nessun heartbeat da Python oltre il timeout: attuatori OFF.");
     if (lcdReady)
     {
       oled_show_msg1("FAILSAFE");
       oled_show_msg2("MPU non risponde");
+    }
+  }
+  else if (!_failsafeTripped && _failsafeReported)
+  {
+    _failsafeReported = false;
+    LOGLN("[FAILSAFE] Heartbeat ripristinato: MPU di nuovo attivo.");
+  }
+  uint8_t capped = __atomic_exchange_n(&_capTrippedMask, 0, __ATOMIC_RELAXED);
+  if (capped)
+  {
+    LOG("[FAILSAFE] Tempo max di accensione superato, OFF mask=0x");
+    LOGLN(capped, HEX);
+    if (lcdReady)
+    {
+      oled_show_msg1("POMPA OFF");
+      oled_show_msg2("tempo max superato");
     }
   }
 
@@ -463,13 +547,13 @@ void loop()
       if (!oled_healthCheck())
       {
         lcdReady = false;
-        Monitor.println("[OLED] Health check fallito, display perso.");
+        LOGLN("[OLED] Health check fallito, display perso.");
       }
     }
     else
     {
       // Display già perso: recovery I2C + re-init
-      Monitor.println("[OLED] Tentativo re-init periodico...");
+      LOGLN("[OLED] Tentativo re-init periodico...");
       _recoverI2C();
       oledInit();
     }
