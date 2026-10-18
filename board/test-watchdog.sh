@@ -85,7 +85,7 @@ status() { printf '{"state":"%s","state_elapsed_sec":%s,"state_detail_full":"%s"
 run() {
 	PATH="$TMP/bin:$PATH" STATE="$TMP/state" LOG="$TMP/log" UPTIME_FILE="$TMP/uptime" \
 		ENV_FILE="$TMP/env" PAUSE_FILE="$TMP/pause" DIAG_DIR="$TMP/diag" PROC_TTY="$TMP/proc" \
-		APP_DIR="$TMP/app" sh "$WD"
+		APP_DIR="$TMP/app" BACKUP_STAMP="$TMP/backup-stamp" sh "$WD"
 }
 calls() { cat "$TMP/calls" 2>/dev/null || true; }
 # Righe come le produce `docker logs --timestamps`. Conta l'eta', non la presenza.
@@ -96,6 +96,7 @@ stale() {
 }
 assert() { [ "$2" = "$3" ] || { echo "FAIL: $1 — atteso '$3', ottenuto '$2'"; echo "--- calls ---"; calls; exit 1; }; }
 
+date +%s >"$TMP/backup-stamp"   # backup recente: il controllo resta muto fino alla sua sezione
 fresh 25.0
 status IDLE 60
 run
@@ -241,6 +242,38 @@ assert "dopo un'ora: riprova" "$(reloads)" "3"
 assert "dopo un'ora: non ripete l'avviso" "$(calls | grep -c 'TG.*Bluetooth')" "1"
 rm -f "$TMP/app/config/battery_state.json" "$TMP/hci"
 
+# ── backup fuori dalla board ───────────────────────────────────────────────
+# Stato a parte da notify_once: con ERROR e backup vecchio insieme una chiave sola si
+# alternerebbe, un messaggio ogni 5 minuti, e farebbe scattare "tornato operativo".
+rm -f "$TMP/state/fails" "$TMP/state/notified" "$TMP/state/last_reboot"
+fresh
+status ERROR 3600 "Rabbocco fallito."
+err_before=$(calls | grep -c 'TG.*ERRORE')
+echo 1 >"$TMP/backup-stamp" # 1970
+run
+assert "backup vecchio: avvisa" "$(calls | grep -c 'TG.*Backup.*fermo')" "1"
+assert "backup vecchio + ERROR: avvisa anche l'ERROR" "$(calls | grep -c 'TG.*ERRORE')" "$((err_before + 1))"
+run
+run
+assert "backup vecchio: non ripete" "$(calls | grep -c 'TG.*Backup.*fermo')" "1"
+assert "backup vecchio + ERROR: niente alternanza" "$(calls | grep -c 'TG.*ERRORE')" "$((err_before + 1))"
+
+ok_before=$(calls | grep -c 'TG.*tornato operativo')
+status IDLE 30
+run
+run
+assert "il backup non tocca il rientro dall'ERROR" "$(calls | grep -c 'TG.*tornato operativo')" "$((ok_before + 1))"
+
+date +%s >"$TMP/backup-stamp"
+run
+assert "backup arrivato: avvisa una volta" "$(calls | grep -c 'TG.*Backup.*ripreso')" "1"
+run
+assert "backup arrivato: non ripete" "$(calls | grep -c 'TG.*Backup.*ripreso')" "1"
+
+rm -f "$TMP/backup-stamp"
+run
+assert "nessun backup mai registrato: avvisa" "$(calls | grep -c 'TG.*nessun backup registrato')" "1"
+
 # ── grace period ───────────────────────────────────────────────────────────
 : >"$TMP/sensors"
 echo "300.0 0.0" >"$TMP/uptime"
@@ -268,4 +301,4 @@ assert "boot: salva la diagnosi" "$(ls "$TMP"/diag/boot-*.txt 2>/dev/null | wc -
 assert "boot: nessun reboot" "$(calls | grep -c 'systemctl reboot')" "$rb0"
 rm -f "$TMP/ps" "$TMP/journal"
 
-echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth, avvio al boot e grace period si comportano come previsto."
+echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth, backup fermo, avvio al boot e grace period si comportano come previsto."

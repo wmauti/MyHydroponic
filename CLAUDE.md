@@ -121,11 +121,11 @@ caches: add the folder line; don't enumerate inside.
 ├── hot.md                    — generated: "hot cache" summary of the UNO Q wiki vault
 ├── index.md                  — generated: index of the UNO Q wiki vault
 │
-├── backups/                  — generated: archivi di backup della board (gitignored, rotazione KEEP=14)
+├── backups/                  — generated: archivi di backup manuali della board (gitignored); qui gli unici con lo storico pre-05/10/2026, li ruotano solo i backup manuali (dopo altri 60). Gli automatici vanno in ~/idro-backups sul Mac
 │
 ├── board/                    — script di sistema della board (fuori dallo zip di deploy, si installano a mano)
-│   ├── backup-restore.sh     — backup/ripristino di config+InfluxDB+credenziali prima di un update di sistema
-│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, fotografia del guasto in /var/log/idro-bridge, restart app → reboot (1h tra i reboot, max 6 in 24h); batteria ferma da 30 min con hci0 DOWN → ricarica hci_uart (max 1/h); app non partita al boot (arduino-app-cli non riprova) → la avvia subito, diagnosi in /var/log/idro-bridge/boot-*.txt
+│   ├── backup-restore.sh     — backup/ripristino di config+InfluxDB+credenziali (KEEP=60); `install-agent` = agente launchd sul Mac, backup ogni giorno in ~/idro-backups
+│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, fotografia del guasto in /var/log/idro-bridge, restart app → reboot (1h tra i reboot, max 6 in 24h); batteria ferma da 30 min con hci0 DOWN → ricarica hci_uart (max 1/h); app non partita al boot (arduino-app-cli non riprova) → la avvia subito, diagnosi in /var/log/idro-bridge/boot-*.txt; Telegram se il backup dal Mac è fermo da 3 giorni
 │   ├── install-board-fixes.sh — installer idempotente (watchdog + journald 200M + tailscaled quiet + cron batteria)
 │   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl/journalctl/hciconfig/modprobe finti
 │

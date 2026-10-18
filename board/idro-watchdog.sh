@@ -52,6 +52,8 @@ LOG="${LOG:-/var/log/idro-watchdog.log}"
 UPTIME_FILE="${UPTIME_FILE:-/proc/uptime}"
 PAUSE_FILE="${PAUSE_FILE:-/tmp/idro-watchdog-pause}"
 ENV_FILE="${ENV_FILE:-/etc/idro-watchdog.env}"
+BACKUP_STAMP="${BACKUP_STAMP:-/home/arduino/.idro-last-backup}"  # scritto dal Mac a backup riuscito
+BACKUP_MAX_AGE="${BACKUP_MAX_AGE:-259200}"   # 3 giorni senza backup fuori dalla board
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
 
@@ -167,6 +169,29 @@ if [ -f "$PAUSE_FILE" ]; then
 	fi
 	log "pausa scaduta, riprendo la sorveglianza"
 	rm -f "$PAUSE_FILE"
+fi
+
+# ── backup fuori dalla board ────────────────────────────────────────────────
+# Il backup lo fa il Mac (board/backup-restore.sh, agente launchd) e a ogni archivio
+# riuscito scrive l'ora in $BACKUP_STAMP. Se smettono di arrivare (Mac spento, fuori da
+# Tailscale, job rotto) solo la board, sempre accesa, puo' accorgersene: lo storico dal
+# 24/09 al 05/10/2026 e' andato perso perche' l'ultimo backup aveva tre settimane e
+# nessuno lo sapeva. Stato e messaggi suoi, non notify_once: quello tiene una chiave
+# sola e alternandola con bridge/error manderebbe un messaggio ogni 5 minuti. Sta prima
+# dei rami guasto perche' quelli escono, e un ERROR di ore lo terrebbe zitto.
+bk=$(cat "$BACKUP_STAMP" 2>/dev/null || echo 0)
+case "$bk" in '' | *[!0-9]*) bk=0 ;; esac
+if [ $((now - bk)) -gt "$BACKUP_MAX_AGE" ]; then
+	if [ ! -f "$STATE/backup_notified" ]; then
+		touch "$STATE/backup_notified"
+		if [ "$bk" -eq 0 ]; then age="nessun backup registrato"; else age="l'ultimo e' di $(((now - bk) / 86400)) giorni fa"; fi
+		log "backup fuori dalla board fermo: $age"
+		notify "💾 Backup dell'impianto fermo: $age. Lo storico esiste solo sulla board finche' il Mac non torna su Tailscale (o lancia board/backup-restore.sh backup)."
+	fi
+elif [ -f "$STATE/backup_notified" ]; then
+	rm -f "$STATE/backup_notified"
+	log "backup ripreso"
+	notify "✅ Backup dell'impianto ripreso." true
 fi
 
 # ── guasto 3: Bluetooth bloccato → batteria non letta, ricarico il driver ────
