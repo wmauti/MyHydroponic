@@ -171,9 +171,9 @@ void parsePacket(const uint8_t* p, int len) {
 
   float totalV  = (int32_t)le32(p, 8)  / 1000.0f;
   float cellSum = (int32_t)le32(p, 12) / 1000.0f;
-  float current = -(int32_t)le32(p, 48) / 1000.0f;  // segno come l'app: + carica, - scarica
-  float capFull = le16(p, 62) / 100.0f;             // Ah
-  float capRem  = le16(p, 64) / 100.0f;             // Ah
+  float current = (int32_t)le32(p, 48) / 1000.0f;   // + carica, - scarica
+  float capRem  = le16(p, 62) / 100.0f;             // Ah
+  float capFull = le16(p, 64) / 100.0f;             // Ah
   uint8_t  soc  = p[90];                            // %
   uint8_t  soh  = p[92];                            // % (?)
   uint16_t cyc  = le16(p, 100);                     // cicli (?)

@@ -80,7 +80,10 @@ def _parse(p):
     le32 = lambda i: int.from_bytes(p[i:i + 4], "little", signed=True)
     le16 = lambda i: int.from_bytes(p[i:i + 2], "little", signed=False)
     total_v = le32(8) / 1000.0
-    current = -le32(48) / 1000.0          # + carica, - scarica (come l'app)
+    # + carica, - scarica. Il raw è negativo a pompe accese: col segno invertito
+    # irrigazione e MIXING risultavano in carica mentre il SOC scendeva. In
+    # battery_read.log le righe fino al 01/11/2026 hanno il segno opposto.
+    current = le32(48) / 1000.0
     return {
         "voltage": round(total_v, 3),
         "current": round(current, 3),
@@ -88,8 +91,8 @@ def _parse(p):
         "soc": p[90],
         "soh": p[92],
         "cycles": le16(100),
-        "cap_full_ah": le16(62) / 100.0,
-        "cap_remaining_ah": le16(64) / 100.0,
+        "cap_remaining_ah": le16(62) / 100.0,   # 87.7 / 105 Ah = 83.5% con SOC 83
+        "cap_full_ah": le16(64) / 100.0,
         "temps": [le16(52), le16(54)],    # scala incerta (come nel .ino)
     }
 
@@ -134,9 +137,9 @@ def _demo():
     # frame sintetico con campi noti → verifica checksum + offset + find_frame
     p = bytearray(105)
     p[8:12] = (13200).to_bytes(4, "little", signed=True)    # 13.2 V
-    p[48:52] = (5000).to_bytes(4, "little", signed=True)    # -5.0 A
-    p[62:64] = (10000).to_bytes(2, "little")                # 100.00 Ah
-    p[64:66] = (7800).to_bytes(2, "little")                 # 78.00 Ah
+    p[48:52] = (-5000).to_bytes(4, "little", signed=True)   # -5.0 A, scarica
+    p[62:64] = (7800).to_bytes(2, "little")                 # 78.00 Ah rimasti
+    p[64:66] = (10000).to_bytes(2, "little")                # 100.00 Ah a pieno
     p[90] = 78
     p[92] = 99
     p[100:102] = (42).to_bytes(2, "little")
