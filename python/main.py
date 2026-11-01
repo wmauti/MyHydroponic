@@ -2636,8 +2636,9 @@ def main_loop():
                     #    and attempts >= MAX)") di notte era inerte: fuori dalle
                     #    WATERING_HOURS _irrigation_due è False, quindi il cap non
                     #    scattava mai e la FSM dosava a ogni cooldown senza limite.
-                    #    Il 28/07/2026 questo ha prodotto 19 dosi di acido in 4h20
-                    #    senza risposta del pH, poi tutte insieme: 6.45 → 3.65.
+                    #    Il 28/07/2026 questo ha lasciato 19 cicli di dosaggio in 4h20
+                    #    senza risposta del pH, poi 6.39 → 3.84. Causa non accertata: il log
+                    #    non registrava la pompa e l'acido versato a mano non è tracciato.
                     #    Bloccare qui NON ferma l'irrigazione: la catena elif prosegue
                     #    al ramo (c), che irriga e azzera il contatore.
                     elif need_dosing(ph_value, ec_ms) and (now_ts() - last_dosing_ts > DOSING_COOLDOWN_SEC) \
@@ -2852,9 +2853,14 @@ def main_loop():
                         lcd_show_status(3)
 
                 elif state == State.MIXING:
-                    if elapsed_in_state() > MIXING_SEC:
+                    # Ultimo minuto a ricircolo fermo: acceso sposta le letture (pH +0.035,
+                    # EC -0.006 entro 1 min, misurato il 01/11/2026 su 44 fermate) e il
+                    # "prima" è letto a pompa ferma. Col "dopo" a pompa accesa la pH Down
+                    # sembrava alzare il pH: mediana +0.04 da sola, 0.00 in sequenza.
+                    if pump_status["recirculation"] and elapsed_in_state() > MIXING_SEC - min(60, MIXING_SEC / 3):
                         bridge.call("stop_recirculation")
                         set_pump("recirculation", False)
+                    if elapsed_in_state() > MIXING_SEC:
                         if _dose_ph_before is not None:
                             try:
                                 db.write_sample("dosing_ph_after", float(ph_value), ts)
