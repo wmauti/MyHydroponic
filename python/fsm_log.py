@@ -122,3 +122,36 @@ def history(days, now_ms):
             "duration_min": round((nxt - ts) / 60000, 1),
         })
     return out
+
+
+def dosing_state():
+    """(ts_ms dell'ultimo DOSING o None, numero di DOSING dopo l'ultima IRRIGATING).
+
+    Serve al boot: pausa tra le dosi e tentativi stanno in memoria e un riavvio li
+    azzerava. ponytail: conta anche le dosi manuali, che in memoria non sono
+    tentativi; il limite è dosare meno fino alla prossima irrigazione.
+    """
+    with _lock:
+        evs = list(_events)
+    last = next((e[0] for e in reversed(evs) if e[1] == "DOSING"), None)
+    attempts = 0
+    for e in reversed(evs):
+        if e[1] == "IRRIGATING":
+            break
+        attempts += e[1] == "DOSING"
+    return last, attempts
+
+
+def _demo():
+    """Self-check: `python3 fsm_log.py`."""
+    assert dosing_state() == (None, 0)
+    _events[:] = [[1, "DOSING"], [2, "IRRIGATING"], [3, "DOSING", "EC"], [4, "MIXING"],
+                  [5, "DOSING", "pH"], [6, "IDLE"]]
+    assert dosing_state() == (5, 2)
+    _events.append([7, "IRRIGATING"])
+    assert dosing_state() == (5, 0)
+    print("fsm_log self-check OK")
+
+
+if __name__ == "__main__":
+    _demo()

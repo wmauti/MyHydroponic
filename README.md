@@ -201,7 +201,7 @@ Sketch e controller Python si avviano insieme da **Arduino App Lab**, che legge 
 
 I driver sono inclusi nel repo: `sketch/ds1302.h`, `sketch/ntc_temp.h`, `sketch/ssd1306_i2c_min.h`, `sketch/oled_display.h`, `sketch/ultrasonic_level.h`.
 
-> **Nota watchdog**: su UNO Q il watchdog hardware (IWDG) non è disponibile, perché la build Zephyr non ha il driver. La sicurezza degli attuatori sta nel supervisore MCU. Python deve tenere `interval` ben sotto 180 s (massimo 120 s) e le durate sotto i limiti dell'MCU (dose ≤120 s, le altre ≤1800 s).
+> **Nota watchdog**: su UNO Q il watchdog hardware (IWDG) non è disponibile: la build Zephyr non ha il driver, lo sketch gira come task Zephyr e l'accesso diretto ai registri IWDG causa hard fault. La sicurezza degli attuatori sta nel supervisore MCU. Python deve tenere `interval` ben sotto 180 s (massimo 120 s) e le durate sotto i limiti dell'MCU (dose ≤120 s, le altre ≤1800 s).
 
 ### 2. Simulazione locale
 
@@ -213,7 +213,7 @@ pip install -r requirements_sim.txt --break-system-packages
 SIM_MODE=1 SIM_PORT=5001 python3 main.py
 ```
 
-La UI è su `http://localhost:5001`. Il progetto non ha una suite di test: `litime_battery.py`, `pid_controller.py` e `dose_log.py` hanno un self-check che si lancia con `python3 <file>`.
+La UI è su `http://localhost:5001`. Il progetto non ha una suite di test: `litime_battery.py`, `pid_controller.py`, `dose_log.py` e `fsm_log.py` hanno un self-check che si lancia con `python3 <file>` e che `deploy.sh` esegue da solo.
 
 ### 3. Aggiornare la board
 
@@ -221,7 +221,7 @@ La UI è su `http://localhost:5001`. Il progetto non ha una suite di test: `liti
 ./deploy.sh
 ```
 
-Lo script richiede il repo pulito e rifiuta il deploy con un ciclo in corso (`FORCE=1 ./deploy.sh` per forzarlo). Sincronizza solo il codice, riavvia l'app e controlla API, MCU e retention. `config/` e `data/` sulla board non vengono toccati. Il riavvio azzera la pausa tra le dosi, quindi una dose può partire subito.
+Lo script richiede il repo pulito e rifiuta il deploy con un ciclo in corso (`FORCE=1 ./deploy.sh` per forzarlo). Sincronizza solo il codice, riavvia l'app e controlla API, MCU e retention. `config/` e `data/` sulla board non vengono toccati. Pausa tra le dosi e tentativi sopravvivono al riavvio, i lockout del PID no.
 
 Il resto vive fuori dall'app:
 

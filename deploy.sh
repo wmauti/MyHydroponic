@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploy completo su idroino (via Tailscale SSH), senza passare dall'import di App Lab:
-#   1. controlli pre-deploy in locale: working tree pulito, py_compile,
+#   1. controlli pre-deploy in locale: working tree pulito, py_compile, self-check,
 #      archivio completo (guardia contro .gitattributes/file non tracciati)
 #   2. gate FSM: non si deploya con un ciclo in corso (override: FORCE=1 ./deploy.sh)
 #   3. stop app → sync atomico del solo codice → restart (arduino-app-cli)
@@ -23,6 +23,11 @@ git diff --quiet && git diff --cached --quiet \
 echo "→ py_compile (un errore di sintassi non deve arrivare sulla board)"
 (cd python && python3 -m py_compile ./*.py) \
     || { echo "ERRORE: python non compila"; exit 1; }
+
+echo "→ self-check (dosi, log e batteria non devono arrivare rotti sulla board)"
+(cd python && python3 pid_controller.py && python3 dose_log.py \
+    && python3 fsm_log.py && python3 litime_battery.py) \
+    || { echo "ERRORE: self-check fallito"; exit 1; }
 
 echo "→ verifica completezza archivio"
 TAR_LIST=$(git archive HEAD | tar -tf -)

@@ -144,7 +144,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── liquids_manager.py    — liquids/nutrient inventory + consumption tracking
 │   ├── pid_controller.py     — PID dosing controller (integrale per ciclo; `python3 pid_controller.py` = self-check)
 │   ├── predictive_model.py   — predictive dosing model
-│   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json); i DOSING portano la correzione (pH|EC) → pompa dei marcatori sui grafici
+│   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json); i DOSING portano la correzione (pH|EC) → pompa dei marcatori sui grafici; dosing_state() ridà pausa e tentativi al boot (`python3 fsm_log.py` = self-check)
 │   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
 │   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json); pump + ml per ciclo → fonte di predictive_model.dose_efficacy(); pair_to_dosing() abbina ciclo ↔ DOSING (`python3 dose_log.py` = self-check)
 │   ├── static_cache.py       — middleware ASGI sulla FastAPI del brick web_ui (`ui.app`): gzip + Cache-Control sugli asset (il brick li serve no-store); no-op in SIM

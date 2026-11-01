@@ -1981,12 +1981,20 @@ ERROR_REALERT_SEC            = 300
 FLOAT_DEBOUNCE_SAMPLES       = _T["float_debounce_samples"]
 MCU_HEALTH_TIMEOUT_SEC       = _T["mcu_health_timeout_sec"]
 
-last_dosing_ts = 0  # timestamp ultimo dosaggio
+# Il ricircolo sposta le letture e ci mette fino a 1 min a tornare (vedi MIXING).
+FLOW_SETTLE_SEC = 60
+
+# Pausa e tentativi ripartono dal log FSM: in memoria si azzeravano a ogni riavvio e
+# un deploy faceva partire subito una dose. min(): con l'orologio indietro al boot la
+# pausa vale dall'avvio, invece di bloccare il dosaggio finché non si riallinea.
+_last_dose_ms, _dosing_attempts_since_irrigation = fsm_log.dosing_state()
+last_dosing_ts = min(_last_dose_ms / 1000, time.time()) if _last_dose_ms else 0  # timestamp ultimo dosaggio
+print(f"[FSM] Boot: {_dosing_attempts_since_irrigation} tentativi dall'ultima irrigazione, "
+      f"ultima dose {int(time.time() - last_dosing_ts)}s fa")
 # Pompa e ml del ciclo in corso, fissati a fine DOSING e letti a fine MIXING
 # per dose_log (dict: mutarlo non richiede `global`, come _refill).
 _dose_done = {"pump": None, "ml": None}
 _last_recirc_hour = None  # "YYYY-MM-DD HH" dell'ultimo ricircolo orario
-_dosing_attempts_since_irrigation = 0  # contatore dosaggi senza irrigazione
 _dose_ph_before = None  # pH letto all'ingresso in DOSING
 _dose_ec_before = None  # EC letto all'ingresso in DOSING
 _float_history = []  # ultimi N campioni per debounce
@@ -2641,8 +2649,11 @@ def main_loop():
                     #    non registrava la pompa e l'acido versato a mano non è tracciato.
                     #    Bloccare qui NON ferma l'irrigazione: la catena elif prosegue
                     #    al ramo (c), che irriga e azzera il contatore.
+                    #    Mai nel primo minuto di IDLE: il "prima" della dose si leggerebbe
+                    #    con l'effetto del ricircolo appena fermato.
                     elif need_dosing(ph_value, ec_ms) and (now_ts() - last_dosing_ts > DOSING_COOLDOWN_SEC) \
-                            and _dosing_attempts_since_irrigation < MAX_DOSING_BEFORE_IRRIGATION:
+                            and _dosing_attempts_since_irrigation < MAX_DOSING_BEFORE_IRRIGATION \
+                            and elapsed_in_state() > FLOW_SETTLE_SEC:
                         print(f"[FSM] IDLE: serve DOSING (tentativo {_dosing_attempts_since_irrigation + 1}/{MAX_DOSING_BEFORE_IRRIGATION})")
                         _dose_ph_before = float(ph_value)
                         _dose_ec_before = float(ec_ms)
@@ -2857,7 +2868,7 @@ def main_loop():
                     # EC -0.006 entro 1 min, misurato il 01/11/2026 su 44 fermate) e il
                     # "prima" è letto a pompa ferma. Col "dopo" a pompa accesa la pH Down
                     # sembrava alzare il pH: mediana +0.04 da sola, 0.00 in sequenza.
-                    if pump_status["recirculation"] and elapsed_in_state() > MIXING_SEC - min(60, MIXING_SEC / 3):
+                    if pump_status["recirculation"] and elapsed_in_state() > MIXING_SEC - min(FLOW_SETTLE_SEC, MIXING_SEC / 3):
                         bridge.call("stop_recirculation")
                         set_pump("recirculation", False)
                     if elapsed_in_state() > MIXING_SEC:
