@@ -172,7 +172,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── app.js                — entire frontend (single file): tabs, charts, socket handlers
 │   ├── style.css             — UI styles
 │   ├── fonts/                — Open Sans + Roboto Mono (ttf/woff2 + OFL) + fonts.css
-│   ├── img/                  — favicon, info/nodata SVGs, Arduino logo (+ .license)
+│   ├── img/                  — favicon, apple-touch-icon (icona Home iPhone, 180x180 opaca), info/nodata SVGs, Arduino logo (+ .license)
 │   ├── libs/                 — vendored JS: Chart.js 4.5.1, chartjs annotation plugin, socket.io
 │   └── .claude-flow/         — generated: claude-flow per-dir artifacts
 │
