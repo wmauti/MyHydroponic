@@ -74,12 +74,15 @@ All tabs are pre-built in the DOM at load; "is this tab visible?" is `tab.classL
 - Don't refetch/redraw for hidden tabs. Charts on hidden tabs set `_pendingUpdate` and flush on `switchTab`; socket handlers gate on the active tab.
 - Config inputs are populated only on tab entry. The 7s `reconcileSystemState()` tick updates **status text only**, never input values — otherwise it overwrites what the user is typing. Card renderers (liquids, PID) update in-place and only full-rebuild when a `_*CardsStale` flag is set (after a server-confirmed save).
 
+**Telefono (≤600px)**: vista a sé nello stesso DOM, solo CSS in fondo a `style.css`. Stato e STOP ALL fissi in alto, navigazione fissa in basso (voce `Grafici` solo telefono, periodi sopra la barra); `body[data-view]`, impostato da `switchTab`, decide cosa resta a schermo. Scopo: controllo e comandi con una mano; la taratura resta sul laptop.
+
 `changelog.md` documents past UI bugs and their fixes in detail — useful context before touching dosing/FSM display logic.
 
 ## Reference docs
 
 - `README.md` — hardware pinout, sensor/actuator tables, install steps, API table.
 - `PRODUCT.md` — user, design principles, accessibility (WCAG AA, `prefers-reduced-motion`).
+- `DESIGN.md` — visual system: read it before touching `assets/`.
 - `LIQUIDI_DESIGN.md` / `LIQUIDI_FASE2_TEST.md` — liquids area + PID/predictive model design and test plan.
 - `wiki/` + `WIKI.md` — local UNO Q knowledge base (datasheet, chips, Bridge RPC). Grep here before searching online for board specifics.
 
@@ -99,6 +102,7 @@ caches: add the folder line; don't enumerate inside.
 ├── CLAUDE.md                 — this file: project guide + the file index below
 ├── README.md                 — hardware pinout, sensor/actuator tables, install, API table
 ├── PRODUCT.md                — target user, design principles, accessibility (WCAG AA)
+├── DESIGN.md                 — design system: token, tipografia, componenti, regole visive (North Star: The Chartplotter)
 ├── LIQUIDI_DESIGN.md         — liquids area + PID/predictive model design
 ├── LIQUIDI_FASE2_TEST.md     — PID/predictive phase-2 test plan
 ├── changelog.md              — past UI/FSM bugs + fixes (read before touching dosing/FSM display)

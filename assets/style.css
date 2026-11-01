@@ -681,6 +681,8 @@ body {
     gap: 8px;
 }
 
+.tab-graph { display: none; }  /* voce solo telefono */
+
 /* FIX 10 \u2014 separa gli intervalli temporali dalle viste funzionali. */
 .tabs-divider {
     width: 1px;
@@ -1275,7 +1277,7 @@ body {
 
 .liquids-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
     gap: 16px;
     margin-top: 12px;
 }
@@ -1574,7 +1576,7 @@ body {
 
 .pid-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
     gap: 16px;
     margin-top: 12px;
 }
@@ -1703,7 +1705,7 @@ body {
 
 .consumption-charts {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
     gap: 16px;
 }
 
@@ -2298,4 +2300,161 @@ body {
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
     }
+}
+
+/* ================================================================
+ *  TELEFONO: controllo e comandi con una mano, non il desktop stretto.
+ *  Stato e STOP ALL fissi in alto, navigazione fissa in basso; valori,
+ *  pompe e comandi solo in Live (body[data-view], vedi switchTab).
+ *  ponytail: solo CSS sullo stesso DOM. Se le viste divergono troppo,
+ *  allora un template telefono separato.
+ * ================================================================ */
+@media (max-width: 600px) {
+    :root {
+        --phone-top: calc(56px + env(safe-area-inset-top));
+        --phone-nav: calc(56px + env(safe-area-inset-bottom));
+    }
+
+    body {
+        display: block;
+        padding: calc(var(--phone-top) + 12px) max(12px, env(safe-area-inset-right))
+                 calc(var(--phone-nav) + 12px) max(12px, env(safe-area-inset-left));
+    }
+    body[data-view="charts"] { padding-bottom: calc(var(--phone-nav) + 56px); }
+
+    .app-container { position: relative; display: flex; flex-direction: column; }
+    .header, .header-right { display: contents; }
+    .arduino-logo, .actions-divider, .tabs-divider, .export-row { display: none; }
+    .header-left { margin-bottom: 12px; min-height: 44px; align-items: center; }
+    body:not([data-view="system"]) :is(.header-left, .btn-theme) { display: none; }
+    body:not([data-view="live"]) :is(.kpi-row, .pump-bar, #irrigate-btn, #mix-btn, #refill-btn) { display: none; }
+    body:not([data-view="live"]) .actions { margin: 0; }
+
+    /* Stato: la risposta a "va tutto bene?", sempre a schermo */
+    .header-state {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 20;
+        box-sizing: border-box;
+        height: var(--phone-top);
+        min-width: 0;
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        padding: env(safe-area-inset-top) 104px 0 12px;
+        background: var(--bg-header);
+        border-bottom: 1px solid var(--border-card);
+    }
+    #system-status { font-size: 16px; padding: 4px 8px; white-space: nowrap; }
+    .state-timer { width: auto; white-space: nowrap; }
+    .state-progress-wrap {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1px;
+        width: auto;
+        height: 2px;
+        border-radius: 0;
+    }
+    #stop-all-btn {
+        position: fixed;
+        top: calc(env(safe-area-inset-top) + 6px);
+        right: 12px;
+        z-index: 21;
+        min-height: 44px;
+        padding: 0 12px;
+    }
+
+    /* Un solo pannello strumenti: niente griglia di card. L'allarme è il
+       valore rosso con ⚠, non la cornice: se è tutto rosso non spicca nulla. */
+    .kpi-row {
+        order: 1;
+        gap: 1px;
+        margin-bottom: 12px;
+        background: var(--border-card);
+        border: 1px solid var(--border-card);
+        border-radius: 10px;
+        overflow: hidden;
+    }
+    .kpi-row .kpi-card { background: var(--bg-card); border: 0; border-radius: 0; box-shadow: none; }
+    .kpi-row .kpi-label { font-size: 11px; }
+    .kpi-row .kpi-value { font-size: 26px; }
+    .kpi-row .kpi-range { display: none; }
+    #kpi-ph { order: -2; }
+    #kpi-ec { order: -1; }
+    #kpi-level { display: flex; align-items: center; gap: 10px; }
+    #kpi-level .kpi-label { margin: 0; }
+    #kpi-level .kpi-value-row { order: 1; margin: 0 0 0 auto; }
+    #kpi-level.kpi-alert::before { display: none; }  /* LOW lo dice già la pill */
+
+    .pump-bar { order: 2; margin-bottom: 12px; }
+    .pump-indicator { padding: 6px 10px; font-size: 12px; }
+    .pump-indicator:not(.active, .pump-info) { display: none; }  /* conta ciò che gira */
+
+    .actions { order: 3; flex: none; margin-bottom: 12px; }
+    .actions .btn-action { flex: 1; font-size: 13px; }
+
+    #charts-root { order: 4; }
+    #tab-live .derived-row { display: none; }  /* gli altri sensori stanno in Grafici */
+
+    /* Navigazione: 4 voci, i periodi sopra solo in Grafici (griglia da 12) */
+    .tabs {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 20;
+        display: grid;
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: 0;
+        margin: 0;
+        padding: 0 0 env(safe-area-inset-bottom);
+        overflow: visible;
+        background: var(--bg-header);
+        border: 0;
+        border-top: 1px solid var(--border-card);
+        border-radius: 0;
+    }
+    .tab {
+        grid-column: span 3;
+        height: 56px;
+        min-height: 56px;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        font-size: 13px;
+    }
+    .tab:hover { background: none; }
+    .tab-graph { display: flex; }
+    .tab-period { display: none; grid-column: span 2; height: 44px; min-height: 44px; font-size: 11px; }
+    body[data-view="charts"] .tab-period { display: flex; }
+    .tab.active,
+    body[data-view="charts"] .tab-graph {
+        background: none;
+        border: 0;
+        color: var(--accent);
+        font-weight: 700;
+        box-shadow: inset 0 2px 0 var(--accent);
+    }
+
+    /* Dosing: prima ciò che si comanda, la taratura PID in fondo */
+    #tab-dosaggi.active { display: flex; flex-direction: column; }
+    .manual-dose-panel { order: -1; }
+    .pid-section { order: 1; }
+    .dosaggi-kpi-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+    /* System: le etichette nowrap allargavano la pagina a 644px */
+    .settings-grid { grid-template-columns: minmax(0, 1fr); }
+    .settings-section { min-height: 0; border-left-width: 1px; }
+    .setting-row label { white-space: normal; }
+
+    /* Sotto i 16px iOS ingrandisce la pagina a ogni tocco su un campo */
+    .app-container input, .app-container select { font-size: 16px; }
+}
+
+/* iPhone SE prima serie: RECIRCULATING + timer finivano sotto STOP ALL */
+@media (max-width: 340px) {
+    #system-status { font-size: 14px; padding: 4px 6px; }
 }

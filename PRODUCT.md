@@ -8,6 +8,8 @@ product
 
 A single hobbyist-grower (the project owner) running **intensive tuning sessions** at a laptop. They sit with the dashboard open for tens of minutes at a time — watching pH/EC trends, adjusting PID parameters, dosing manually, correlating events to FSM state changes. The UI is not glanced at every few hours; it is *operated*. The user expects the same trust and density a control-room operator expects from Grafana: numbers line up, anomalies are obvious, status is unambiguous, and nothing decorative distracts during a long session.
 
+On the iPhone (home-screen web app) the same owner does the opposite: a one-handed check and a command, seconds not minutes. Tuning stays on the laptop.
+
 Browser is the only client. The device itself is in another room (Arduino UNO Q running headless), so the UI is the user's entire surface for understanding what the controller is doing. Network is local LAN; outages mean physical access.
 
 ## Product Purpose

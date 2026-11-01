@@ -59,6 +59,7 @@ const TABS = [
     { id: 'dosaggi',  label: 'Dosing',  isDosaggi: true },
     { id: 'settings', label: 'System',  isSettings: true },
 ];
+let _lastPeriodTab = TABS.find(t => t.id === '1d');  // periodo aperto da "Grafici" (telefono)
 
 /* ---------- FSM STATE MAP ----------
    Color is intentionally absent here: state styling lives in style.css
@@ -153,7 +154,6 @@ function _tickStateTimer(state) {
 }
 
 let liveCircleTimeout = null;
-const noDataTimeout = 10000;
 let errorContainer;
 
 /* ================================================================
@@ -237,6 +237,12 @@ function buildTabs() {
     TABS.forEach(tab => {
         // FIX 10 — divisore tra gli intervalli temporali e le viste funzionali
         if (tab.isDosaggi) {
+            // Solo telefono (CSS): i periodi stanno sotto un'unica voce
+            const graphs = document.createElement('button');
+            graphs.className = 'tab tab-graph';
+            graphs.textContent = 'Grafici';
+            graphs.addEventListener('click', () => switchTab(_lastPeriodTab));
+            bar.appendChild(graphs);
             const div = document.createElement('div');
             div.className = 'tabs-divider';
             bar.appendChild(div);
@@ -247,7 +253,7 @@ function buildTabs() {
             btn.className = 'tab-with-circle tab active';
             btn.innerHTML = `<span id="live-circle"></span>${tab.label}`;
         } else {
-            btn.className = 'tab';
+            btn.className = tab.start ? 'tab tab-period' : 'tab';
             btn.textContent = tab.label;
         }
         btn.addEventListener('click', () => switchTab(tab));
@@ -260,6 +266,12 @@ function switchTab(tab) {
     document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
     document.querySelector(`.tab[data-tab="${tab.id}"]`).classList.add('active');
     document.getElementById(`tab-${tab.id}`).classList.add('active');
+
+    // Su telefono decide cosa resta a schermo (style.css); la barra è fissa,
+    // quindi ogni vista riparte dall'alto.
+    document.body.dataset.view = tab.isLive ? 'live' : tab.isDosaggi ? 'dosing' : tab.isSettings ? 'system' : 'charts';
+    if (tab.start) _lastPeriodTab = tab;
+    if (matchMedia('(max-width: 600px)').matches) window.scrollTo(0, 0);
 
     // Stop dose refresh when leaving dosaggi tab
     stopDoseRefresh();
@@ -1243,7 +1255,7 @@ function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
             liveCircleTimeout = setTimeout(() => {
                 liveCircle.classList.remove('flash');
                 liveCircle.style.display = 'none';
-            }, noDataTimeout);
+            }, 2.5 * _sensorInterval * 1000);  // come le KPI: 10s fissi spegnevano il pallino tra due letture
         }
 
         if (!obj.chart) {
