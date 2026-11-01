@@ -116,7 +116,7 @@ components:
 
 The UI is the instrument at the helm of a boat: it sits in a dim cabin, stays calm for hours, and is trusted without a second look. PRODUCT.md puts it plainly: "closer to a marine chartplotter or a Grafana board than to a smart-home consumer app". Every surface exists to report a measurement or accept a command. Nothing celebrates, nothing idles for effect.
 
-Two postures share one system. On the laptop the operator sits down for a long tuning session, so density wins: panels side by side, tables, PID parameters, six tabs of charts. On the iPhone the same operator wants a one-handed check and a command, so the screen collapses to the essentials: the state and STOP ALL fixed at the top, navigation fixed at the bottom, values in a single panel. Same tokens, same words, different density. The break is at 600px.
+Two postures share one system. On the laptop the operator sits down for a long tuning session, so density wins: panels side by side, tables, PID parameters, six tabs of charts. On the iPhone the same operator wants a one-handed check and a command, so the screen collapses to the essentials: the state and STOP ALL fixed at the top, navigation fixed at the bottom, values in a single panel. Same tokens, same words, different density. The break is at 600px wide, or 480px tall in landscape.
 
 The system rejects smart-garden consumer apps (Click & Grow, AeroGarden, Plantum: soft leaves, curved gradients, cute icons, cottagecore IoT), SaaS-cream hero metrics, and decorative animation.
 

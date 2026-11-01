@@ -440,7 +440,7 @@ body {
     margin-left: 4px;
     color: var(--text-muted);
 }
-.pump-indicator.active .pump-state { color: #2ecc71; }
+.pump-indicator.active .pump-state { color: var(--state-neutral); }
 
 .pump-indicator {
     display: flex;
@@ -460,7 +460,7 @@ body {
 }
 
 .pump-indicator.active {
-    color: var(--text-on-color);
+    color: var(--text-primary);  /* --text-on-color spariva sul verde tenue del tema chiaro */
     background: rgba(46, 204, 113, 0.2);
     border-color: #2ecc71;
 }
@@ -2309,7 +2309,7 @@ body {
  *  ponytail: solo CSS sullo stesso DOM. Se le viste divergono troppo,
  *  allora un template telefono separato.
  * ================================================================ */
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (orientation: landscape) {
     :root {
         --phone-top: calc(56px + env(safe-area-inset-top));
         --phone-nav: calc(56px + env(safe-area-inset-bottom));
@@ -2337,18 +2337,20 @@ body {
         left: 0;
         right: 0;
         z-index: 20;
-        box-sizing: border-box;
+        width: 100%;  /* il justify-self del desktop la stringeva al contenuto */
         height: var(--phone-top);
         min-width: 0;
         flex-direction: row;
         align-items: center;
         gap: 8px;
-        padding: env(safe-area-inset-top) 104px 0 12px;
+        padding: env(safe-area-inset-top) 104px 0 max(12px, env(safe-area-inset-left));
         background: var(--bg-header);
         border-bottom: 1px solid var(--border-card);
     }
-    #system-status { font-size: 16px; padding: 4px 8px; white-space: nowrap; }
-    .state-timer { width: auto; white-space: nowrap; }
+    /* Due righe: in IDLE il badge porta anche il motivo del non-dosaggio
+       ("IDLE · EC bassa 0.76 · dosaggio in arrivo") e su touch non c'è tooltip */
+    #system-status { min-width: 0; font-size: 15px; line-height: 1.15; padding: 3px 8px; }
+    .state-timer { flex: none; width: auto; white-space: nowrap; }
     .state-progress-wrap {
         position: absolute;
         left: 0;
@@ -2361,7 +2363,7 @@ body {
     #stop-all-btn {
         position: fixed;
         top: calc(env(safe-area-inset-top) + 6px);
-        right: 12px;
+        right: max(12px, env(safe-area-inset-right));
         z-index: 21;
         min-height: 44px;
         padding: 0 12px;
@@ -2371,6 +2373,8 @@ body {
        valore rosso con ⚠, non la cornice: se è tutto rosso non spicca nulla. */
     .kpi-row {
         order: 1;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 1px;
         margin-bottom: 12px;
         background: var(--border-card);
@@ -2378,7 +2382,7 @@ body {
         border-radius: 10px;
         overflow: hidden;
     }
-    .kpi-row .kpi-card { background: var(--bg-card); border: 0; border-radius: 0; box-shadow: none; }
+    .kpi-row .kpi-card { min-width: 0; padding: 10px 12px; background: var(--bg-card); border: 0; border-radius: 0; box-shadow: none; }
     .kpi-row .kpi-label { font-size: 11px; }
     .kpi-row .kpi-value { font-size: 26px; }
     .kpi-row .kpi-range { display: none; }
@@ -2394,7 +2398,7 @@ body {
     .pump-indicator:not(.active, .pump-info) { display: none; }  /* conta ciò che gira */
 
     .actions { order: 3; flex: none; margin-bottom: 12px; }
-    .actions .btn-action { flex: 1; font-size: 13px; }
+    .actions .btn-action { flex: 1; min-height: 44px; font-size: 13px; }
 
     #charts-root { order: 4; }
     #tab-live .derived-row { display: none; }  /* gli altri sensori stanno in Grafici */
@@ -2452,6 +2456,26 @@ body {
 
     /* Sotto i 16px iOS ingrandisce la pagina a ogni tocco su un campo */
     .app-container input, .app-container select { font-size: 16px; }
+
+    /* Bersagli tattili da 44px anche nei controlli secondari di System e Dosing */
+    .btn-range, .btn-aggr, .btn-test-dur, .btn-pump-test { min-height: 44px; }
+    .btn-page { min-width: 44px; }
+    .app-container input[type="checkbox"] { width: 24px; height: 24px; }
+    .app-container input[type="range"] { min-height: 44px; }
+
+    /* Sopra la barra, non sopra le sue voci */
+    .cfg-toast {
+        bottom: calc(var(--phone-nav) + 12px);
+        width: max-content;
+        max-width: calc(100vw - 24px);
+    }
+    body[data-view="charts"] .cfg-toast { bottom: calc(var(--phone-nav) + 56px); }
+}
+
+/* Telefono in orizzontale: tutti i valori su una riga, i grafici restano visibili */
+@media (max-height: 480px) and (orientation: landscape) {
+    .kpi-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    #kpi-level { grid-column: auto; flex-wrap: wrap; }
 }
 
 /* iPhone SE prima serie: RECIRCULATING + timer finivano sotto STOP ALL */

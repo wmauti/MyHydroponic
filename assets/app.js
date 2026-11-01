@@ -170,7 +170,21 @@ document.addEventListener('DOMContentLoaded', () => {
     initSocketIO();
     initSystemInfo();
     prefetchCurrentSensors();   // popola le KPI subito, senza aspettare il primo Socket.IO
+    prefillLiveCharts();
 });
+
+/**
+ * pH ed EC partono con l'ultima ora: all'apertura il grafico Live diceva
+ * "No data" fino alla prima lettura (fino a un intervallo intero), e su
+ * telefono è la prima cosa a schermo. Se una lettura arriva prima, non si tocca.
+ */
+function prefillLiveCharts() {
+    TOP_ROW_SENSORS.forEach(async key => {
+        const rows = await listSamples(SENSORS[key].resource, '-1h', '5m');
+        const obj = charts.live[key];
+        if (rows && !obj.ts?.length) renderChartData(obj, rows.filter(r => r.value != null), undefined, true, true);
+    });
+}
 
 /**
  * Legge i sensori correnti via REST al caricamento della pagina.
@@ -271,7 +285,7 @@ function switchTab(tab) {
     // quindi ogni vista riparte dall'alto.
     document.body.dataset.view = tab.isLive ? 'live' : tab.isDosaggi ? 'dosing' : tab.isSettings ? 'system' : 'charts';
     if (tab.start) _lastPeriodTab = tab;
-    if (matchMedia('(max-width: 600px)').matches) window.scrollTo(0, 0);
+    if (matchMedia('(max-width: 600px), (max-height: 480px) and (orientation: landscape)').matches) window.scrollTo(0, 0);
 
     // Stop dose refresh when leaving dosaggi tab
     stopDoseRefresh();
