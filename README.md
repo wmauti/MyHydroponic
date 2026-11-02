@@ -85,7 +85,7 @@ Tutto è automatizzato: **irrigazione schedulata**, **dosaggio pH/EC con PID**, 
 - **Irrigazione schedulata**: una volta per ora, nelle ore scelte da UI (default `7–13`, `15–19`, `21`).
 - **Ricircolo orario**: ogni ora al minuto 0 (±30 s).
 - **Dosaggio sicuro**: cooldown 15 min, massimo 3 tentativi prima della prossima irrigazione (`max_dosing_before_irrigation`), anche di notte. Snapshot pH/EC pre e post salvati su DB. Dettagli in [Dosaggio PID](#dosaggio-pid).
-- **OLED SSD1306 128×64 I2C** (driver locale `sketch/ssd1306_i2c_min.h`): header con ora RTC, zona stato FSM, slide rotanti (temp/pH/EC/livello). Health check I2C ogni 5 min con auto-recovery del bus.
+- **OLED SSD1306 128×64 I2C** (driver locale `sketch/ssd1306_i2c_min.h`): header con ora RTC, zona stato FSM, slide rotanti (temp/pH/EC/livello). Health check I2C ogni 5 min con auto-recovery del bus. Dal 02/11/2026 è spento nel firmware (`OLED_ENABLED 0` in `sketch/sketch.ino`): il display è guasto e il recupero del bus è sospettato dei blocchi del bridge.
 - **RTC DS1302**: sincronizzato da Python via `timeapi.io`; fallback a system time se offline. Endpoint `/api/set_time` per impostare manualmente l'orario quando la rete non è disponibile.
 - **Supervisore MCU**: gira ogni secondo sulla workqueue di sistema di Zephyr, anche se `loop()` è bloccato. Spegne tutti gli attuatori se `get_sensor_data` non arriva da 180 s e limita il tempo di accensione continua (130 s per le pompe dosatrici, 1900 s per irrigazione, ricircolo e valvola). I tagli arrivano a Python come `cut_mask` e compaiono in UI.
 - **Controllo salute MCU (Python)**: rileva la non-responsività tramite timeout del bridge RPC, logga avvisi e segnala stato degradato via `/api/system_status`.

@@ -11,6 +11,14 @@
 #define LOG(...)   do { if (MCU_LOG) Monitor.print(__VA_ARGS__); } while (0)
 #define LOGLN(...) do { if (MCU_LOG) Monitor.println(__VA_ARGS__); } while (0)
 
+// Display guasto: con 0 lo sketch non tocca mai il bus I2C, anche a OLED collegato.
+// Prova dal 02/11/2026 sui blocchi del bridge: col display perso il recupero I2C girava
+// fino a una volta al minuto dentro le callback RPC e ogni 5 min in loop(), lo stesso
+// thread che serve gli RPC. Rimettere 1 con un display funzionante.
+#ifndef OLED_ENABLED
+#  define OLED_ENABLED 0
+#endif
+
 #include <array>
 #include <Wire.h>
 #include "oled_display.h" // driver OLED SSD1306 128x64 I2C locale
@@ -74,7 +82,7 @@ namespace Config
 
 void oledInit()
 {
-  if (oled_begin())
+  if (OLED_ENABLED && oled_begin())
   {
     lcdReady = true;
     LOGLN("OLED OK (0x3C)");
@@ -88,7 +96,7 @@ void oledInit()
 
 static void oledEnsureReady(const char *ctx)
 {
-  if (lcdReady)
+  if (lcdReady || !OLED_ENABLED)
     return;
   // Rate-limit: il re-init completo (recovery I2C + 2x begin con timeout HAL)
   // può bloccare per centinaia di ms DENTRO la callback RPC. Con l'OLED guasto
@@ -550,7 +558,7 @@ void loop()
   // Health check OLED proattivo ogni 5 minuti
   // Verifica che I2C risponda anche se lcdReady è true (rileva bus lockup)
   static uint32_t _oledCheckMs = 0;
-  if (millis() - _oledCheckMs >= 300000UL)
+  if (OLED_ENABLED && millis() - _oledCheckMs >= 300000UL)
   { // ogni 5 min
     _oledCheckMs = millis();
     if (lcdReady)
