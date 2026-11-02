@@ -61,6 +61,11 @@ class MockBridge:
         # SIM_CUTOFF_AT_SEC, non alla lettura di avvio: così la UI aperta la vede.
         self._cutoff_mask = int(os.environ.get("SIM_CUTOFF_MASK", "0"), 0)
         self._cutoff_at = self._t0 + float(os.environ.get("SIM_CUTOFF_AT_SEC", 60))
+        # Bridge a metà: da SIM_BRIDGE_MUTE_AT_SEC, per SIM_BRIDGE_MUTE_FOR_SEC, le letture
+        # vanno in timeout ma i comandi arrivano ancora (risposte perse).
+        _mute_at = os.environ.get("SIM_BRIDGE_MUTE_AT_SEC")
+        self._mute_from = self._t0 + float(_mute_at) if _mute_at else None
+        self._mute_for = float(os.environ.get("SIM_BRIDGE_MUTE_FOR_SEC", 60))
 
     # ── modello fisico ──────────────────────────────────────────────────
     def _update_physics(self):
@@ -118,6 +123,8 @@ e deriva naturale. Chiamato automaticamente da ogni RPC."""
 
         # ── Sensori ──────────────────────────────────────────────────────
         if name == "get_sensor_data":
+            if self._mute_from and 0 <= time.time() - self._mute_from < self._mute_for:
+                raise TimeoutError("Request 'get_sensor_data' timed out after 10s")
             elapsed = time.time() - self._t0
 
             # pH → mV: approssimazione DFRobot (1500mV @ pH 7, ~170 mV/pH)

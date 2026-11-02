@@ -3,13 +3,14 @@
 #
 # Sorveglia due guasti diversi, che hanno rimedi diversi:
 #
-# 1. BRIDGE MCU MUTO — il canale seriale MPU->MCU si wedgia dopo 4-7 giorni di uptime
-#    (guasti confermati 2026-08-01 e 2026-08-09): l'app Python resta viva e l'API
-#    risponde 200, ma ogni RPC va in timeout e l'impianto smette di irrigare senza che
-#    nessuno se ne accorga (l'ultima volta 4 giorni). Riflashare l'MCU non risolve e
-#    nemmeno riavviare arduino-router (provato 2026-08-12): serve il reboot, perché il
-#    wedge sta nel driver kernel qcom_geni_serial. Qui si prova comunque il restart
-#    prima, che costa poco, e si arriva al reboot al terzo tick.
+# 1. BRIDGE MCU MUTO — l'app Python resta viva e l'API risponde 200, ma ogni RPC va in
+#    timeout e l'impianto smette di irrigare senza che nessuno se ne accorga. 14 episodi
+#    dal 16/09 al 02/11/2026, a distanze da 27 minuti a 10 giorni, causa prima ancora
+#    aperta. Riavviare arduino-router non ne ha recuperato nessuno (0 su 14): resetta
+#    l'MCU ma lo sketch non torna a registrarsi. Il primo gradino quindi fotografa il
+#    guasto e riavvia l'app, che fa ripartire lo sketch; se al giro dopo è ancora muto,
+#    reboot. Un reboot su cinque non basta: si riprova dopo REBOOT_COOLDOWN (con 6h, il
+#    vecchio valore, cinque episodi sono costati 36 ore di fermo), con un tetto al giorno.
 #
 # 2. FSM IN ERROR — guasto fisico (rabbocco che non riesce, livello basso). Il software
 #    non può ripararlo: si notifica e si aspetta l'intervento. Nessun restart, che
@@ -29,8 +30,12 @@ CONTAINER="${CONTAINER:-idroponica-main-1}"
 API="${API:-http://localhost:7000/api/system_status}"
 WINDOW_SEC="${WINDOW_SEC:-300}"              # ultima lettura piu' vecchia di cosi' = bridge muto
 GRACE="${GRACE:-600}"                        # nessun intervento nei primi 10 min di uptime
-REBOOT_COOLDOWN="${REBOOT_COOLDOWN:-21600}"  # 6h: se il reboot non risolve, non ciclare
+REBOOT_COOLDOWN="${REBOOT_COOLDOWN:-3600}"   # 1h tra un reboot e l'altro
+MAX_REBOOTS_DAY="${MAX_REBOOTS_DAY:-6}"      # tetto su 24h: niente loop se il watchdog sbaglia
 ERROR_NOTIFY_AFTER="${ERROR_NOTIFY_AFTER:-900}"  # ERROR da >15 min prima di disturbare
+APP_DIR="${APP_DIR:-/home/arduino/ArduinoApps/idroponica}"
+DIAG_DIR="${DIAG_DIR:-/var/log/idro-bridge}" # una fotografia per episodio, ultime 20
+PROC_TTY="${PROC_TTY:-/proc/tty/driver}"
 STATE="${STATE:-/var/lib/idro-watchdog}"
 LOG="${LOG:-/var/log/idro-watchdog.log}"
 UPTIME_FILE="${UPTIME_FILE:-/proc/uptime}"
@@ -71,6 +76,35 @@ do_reboot() {
 	log "systemctl reboot FALLITO — la board non si riavvia da sola"
 	notify "⚠️ Impianto bloccato e non riesco a riavviare la board da solo. Serve un intervento manuale."
 	return 1
+}
+
+# Fotografia del guasto, PRIMA di toccare qualcosa: dopo un riavvio le prove non ci sono
+# più. I contatori rx/tx della seriale, letti due volte, dicono da che parte sta il
+# problema: rx che sale = l'MCU risponde e Linux perde le risposte; rx fermo con tx che
+# sale = l'MCU non risponde. /proc/tty/driver si legge solo da root.
+snapshot() {
+	mkdir -p "$DIAG_DIR"
+	f="$DIAG_DIR/$(date +%Y%m%d-%H%M%S).txt"
+	{
+		echo "ultima lettura: ${last:-mai}"
+		uptime
+		echo "--- contatori seriale"
+		grep -H '' "$PROC_TTY"/*
+		sleep 20
+		echo "--- contatori seriale dopo 20 s"
+		grep -H '' "$PROC_TTY"/*
+		echo "--- thread arduino-router (wchan)"
+		cat /proc/"$(pidof arduino-router)"/task/*/wchan
+		echo
+		echo "--- kernel"
+		dmesg | tail -40
+		echo "--- router"
+		journalctl -u arduino-router -n 30 --no-pager
+		echo "--- batteria"
+		cat "$APP_DIR/config/battery_state.json"
+	} >"$f" 2>&1
+	log "fotografia del guasto: $f"
+	ls -1t "$DIAG_DIR"/*.txt | tail -n +21 | xargs rm -f
 }
 
 mkdir -p "$STATE"
@@ -117,17 +151,18 @@ if [ $((now - last_ts)) -gt "$WINDOW_SEC" ]; then
 	fails=$(($(cat "$STATE/fails" 2>/dev/null || echo 0) + 1))
 	echo "$fails" >"$STATE/fails"
 	log "nessuna lettura sensore da oltre ${WINDOW_SEC}s, ultima: ${last:-mai} (tick $fails)"
-	notify_once "bridge" "⚠️ Impianto: nessuna lettura dai sensori da $((WINDOW_SEC / 60))m. Il bridge verso l'MCU non risponde, provo a recuperare da solo (restart, poi reboot)."
+	# Una sola chiave alla volta: "bridge" e "reboot_cap" che si sovrascrivono a vicenda
+	# manderebbero entrambi gli avvisi a ogni giro.
+	[ "$(cat "$STATE/notified" 2>/dev/null || true)" = "reboot_cap" ] ||
+		notify_once "bridge" "⚠️ Impianto: nessuna lettura dai sensori da $((WINDOW_SEC / 60))m. Il bridge verso l'MCU non risponde, provo a recuperare da solo (restart, poi reboot)."
 
 	case "$fails" in
 	1)
-		log "gradino 1: restart arduino-router + $CONTAINER"
-		systemctl restart arduino-router
-		sleep 5
-		docker restart "$CONTAINER" >/dev/null 2>&1 || log "docker restart fallito"
-		;;
-	2)
-		: # il gradino 1 ha bisogno di un tick per fare effetto
+		snapshot
+		log "gradino 1: restart app (riparte anche lo sketch)"
+		# ponytail: runuser non esiste sulla board, su da root non chiede password.
+		timeout 240 su -l arduino -c "arduino-app-cli app restart $APP_DIR" >/dev/null 2>&1 ||
+			log "restart app fallito"
 		;;
 	*)
 		last=$(cat "$STATE/last_reboot" 2>/dev/null || echo 0)
@@ -135,8 +170,16 @@ if [ $((now - last_ts)) -gt "$WINDOW_SEC" ]; then
 			log "ancora muto, ma reboot gia' fatto $(((now - last) / 60)) min fa: non riavvio"
 			exit 0
 		fi
+		# ponytail: il file cresce di poche righe al giorno, non si pota
+		recent=$(awk -v t=$((now - 86400)) '$1 > t { n++ } END { print n + 0 }' "$STATE/reboots" 2>/dev/null || echo 0)
+		if [ "$recent" -ge "$MAX_REBOOTS_DAY" ]; then
+			log "ancora muto, ma gia' $recent reboot in 24h: non riavvio"
+			notify_once "reboot_cap" "🛑 Impianto ancora bloccato dopo $recent riavvii in 24 ore. Non riavvio più da solo: serve un intervento sul posto."
+			exit 0
+		fi
 		log "gradino 2: restart inefficace, reboot"
 		echo "$now" >"$STATE/last_reboot"
+		echo "$now" >>"$STATE/reboots"
 		notify "🔄 Impianto: il restart non è bastato, riavvio la board."
 		do_reboot
 		;;

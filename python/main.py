@@ -1983,6 +1983,7 @@ MCU_HEALTH_TIMEOUT_SEC       = _T["mcu_health_timeout_sec"]
 
 # Il ricircolo sposta le letture e ci mette fino a 1 min a tornare (vedi MIXING).
 FLOW_SETTLE_SEC = 60
+ERRORS_BEFORE_PUMPS_OFF = 3  # cicli di main_loop falliti di fila (circa 1 min col bridge muto)
 
 # Pausa e tentativi ripartono dal log FSM: in memoria si azzeravano a ogni riavvio e
 # un deploy faceva partire subito una dose. min(): con l'orologio indietro al boot la
@@ -3029,6 +3030,19 @@ def main_loop():
                     ui.send_message("mcu_status", {"healthy": False, "silence_sec": round(silence)})
                 except Exception:
                     pass
+            # Una volta per serie di errori: a ciclo fermo la FSM non spegne più niente e il
+            # failsafe MCU si rinnova quando la richiesta ARRIVA, quindi se si perdessero
+            # solo le risposte non scatterebbe mai e una pompa resterebbe accesa fino al suo
+            # tetto (1900 s). ponytail: una dose interrotta qui non viene scalata dalla
+            # bottiglia; capita solo se il blocco cade nei pochi secondi di DOSING.
+            if _consecutive_errors == ERRORS_BEFORE_PUMPS_OFF:
+                _on = [p for p, is_on in pump_status.items() if is_on]
+                if _on:
+                    print(f"[ERRORE] {_consecutive_errors} cicli falliti: spengo {', '.join(_on)}")
+                    with _fsm_lock:
+                        _failed = _pumps_off(*_on)
+                    if _failed:
+                        print(f"[ERRORE] OFF non confermato per {', '.join(_failed)}")
             wait_sec = min(5 * _consecutive_errors, 60)
             print(f"[ERRORE] Ciclo main fallito ({_consecutive_errors}x): {e} — riprovo tra {wait_sec}s")
             time.sleep(wait_sec)

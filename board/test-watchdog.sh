@@ -16,10 +16,12 @@ printf 'TG_TOKEN=fake\nTG_CHAT=42\n' >"$TMP/env"
 # NB: si stubba solo `systemctl` e `sleep`. NON si stubba `reboot`: su questa board quel
 # binario non esiste, e stubbarlo aveva mascherato il bug del 17/08 (watchdog che
 # notificava riavvii mai avvenuti). Il riavvio deve passare da `systemctl reboot`.
-for c in systemctl sleep; do
+for c in systemctl sleep timeout; do
 	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$TMP" >"$TMP/bin/$c"
 	chmod +x "$TMP/bin/$c"
 done
+mkdir -p "$TMP/proc"
+echo "1: uart:QCOM tx:100 rx:200" >"$TMP/proc/qcom_geni_uart"
 # `logs --since` risponde come la board dal 13/09/2026: errore sul log corrotto e nessuna
 # riga. Se il watchdog tornasse a dipendere da --since, il caso di regressione in fondo
 # fallirebbe.
@@ -67,7 +69,8 @@ chmod +x "$TMP/bin/docker" "$TMP/bin/curl"
 status() { printf '{"state":"%s","state_elapsed_sec":%s,"state_detail_full":"%s"}' "$1" "$2" "${3:-}" >"$TMP/status.json"; }
 run() {
 	PATH="$TMP/bin:$PATH" STATE="$TMP/state" LOG="$TMP/log" UPTIME_FILE="$TMP/uptime" \
-		ENV_FILE="$TMP/env" PAUSE_FILE="$TMP/pause" sh "$WD"
+		ENV_FILE="$TMP/env" PAUSE_FILE="$TMP/pause" DIAG_DIR="$TMP/diag" PROC_TTY="$TMP/proc" \
+		APP_DIR="$TMP/app" sh "$WD"
 }
 calls() { cat "$TMP/calls" 2>/dev/null || true; }
 # Righe come le produce `docker logs --timestamps`. Conta l'eta', non la presenza.
@@ -86,20 +89,39 @@ assert "sano: nessuna azione" "$(calls)" ""
 # ── bridge muto ────────────────────────────────────────────────────────────
 : >"$TMP/sensors"
 run
-assert "tick 1: riavvia il router" "$(calls | grep -c 'systemctl restart arduino-router')" "1"
+assert "tick 1: riavvia l'app" "$(calls | grep -c 'timeout .*arduino-app-cli app restart')" "1"
 assert "tick 1: niente reboot" "$(calls | grep -c 'systemctl reboot')" "0"
 assert "tick 1: avvisa una volta" "$(calls | grep -c 'TG.*sensori')" "1"
+# La fotografia va presa PRIMA del restart: dopo le prove non ci sono più.
+assert "tick 1: una fotografia del guasto" "$(ls "$TMP/diag" | wc -l | tr -d ' ')" "1"
+assert "tick 1: i contatori sono letti due volte" "$(cat "$TMP"/diag/*.txt | grep -c 'rx:200')" "2"
+assert "tick 1: fotografia prima del restart" "$(calls | grep -n 'sleep 20\|app restart' | head -1 | grep -c 'sleep 20')" "1"
 
 run
-assert "tick 2: attende" "$(calls | grep -c 'systemctl restart')" "1"
+assert "tick 2: riavvia la board con systemctl" "$(calls | grep -c 'systemctl reboot')" "1"
+assert "tick 2: avvisa del reboot" "$(calls | grep -c 'TG.*riavvio la board')" "1"
 assert "tick 2: non rimanda lo stesso avviso" "$(calls | grep -c 'TG.*sensori')" "1"
+assert "tick 2: nessuna seconda fotografia" "$(ls "$TMP/diag" | wc -l | tr -d ' ')" "1"
 
 run
-assert "tick 3: riavvia la board con systemctl" "$(calls | grep -c 'systemctl reboot')" "1"
-assert "tick 3: avvisa del reboot" "$(calls | grep -c 'TG.*riavvio la board')" "1"
+assert "tick 3: cooldown, nessun secondo reboot" "$(calls | grep -c 'systemctl reboot')" "1"
 
+# Un'ora dopo il reboot che non ha risolto si riprova: con il vecchio cooldown da 6h
+# cinque episodi sono costati 36 ore di fermo.
+echo $(($(date +%s) - 3700)) >"$TMP/state/last_reboot"
 run
-assert "tick 4: cooldown, nessun secondo reboot" "$(calls | grep -c 'systemctl reboot')" "1"
+assert "dopo 1h: secondo reboot" "$(calls | grep -c 'systemctl reboot')" "2"
+
+# Il tetto protegge da un watchdog che sbaglia, come il 15/09 su una board sana.
+now=$(date +%s)
+for i in 1 2 3 4 5 6; do echo $((now - 3600 * i)); done >"$TMP/state/reboots"
+echo $((now - 3700)) >"$TMP/state/last_reboot"
+run
+assert "6 reboot in 24h: non riavvia" "$(calls | grep -c 'systemctl reboot')" "2"
+assert "6 reboot in 24h: chiede un intervento" "$(calls | grep -c 'TG.*intervento sul posto')" "1"
+run
+assert "6 reboot in 24h: non ripete l'avviso" "$(calls | grep -c 'TG.*intervento sul posto')" "1"
+: >"$TMP/state/reboots"
 
 # ── ritorno alla normalità ─────────────────────────────────────────────────
 fresh 25.1
@@ -117,7 +139,7 @@ status ERROR 3600 "Rabbocco fallito, galleggiante LOW."
 run
 assert "ERROR prolungato: avvisa" "$(calls | grep -c 'TG.*ERRORE')" "1"
 assert "ERROR: include il dettaglio dell'API" "$(calls | grep -c 'galleggiante LOW')" "1"
-assert "ERROR: non riavvia niente" "$(calls | grep -c 'systemctl restart')" "1"
+assert "ERROR: non riavvia niente" "$(calls | grep -c 'app restart')" "1"
 run
 assert "ERROR: non ripete l'avviso" "$(calls | grep -c 'TG.*ERRORE')" "1"
 
@@ -137,12 +159,11 @@ assert "in pausa: non conta i fallimenti" "$(cat "$TMP/state/fails" 2>/dev/null 
 
 echo "1" >"$TMP/pause"   # scadenza nel 1970 = pausa finita
 run
-assert "pausa scaduta: torna a intervenire" "$(calls | grep -c 'systemctl restart arduino-router')" "2"
+assert "pausa scaduta: torna a intervenire" "$(calls | grep -c 'app restart')" "2"
 [ -f "$TMP/pause" ] && { echo "FAIL: il file di pausa scaduto andava rimosso"; exit 1; }
 
-# File illeggibile: non deve valere come pausa infinita. Non si guardano le `calls`
-# perché questo tick cade nel ramo "attendi un giro", che di proposito non esegue
-# comandi: il segnale è che il watchdog ha ripreso a contare e ha buttato il file.
+# File illeggibile: non deve valere come pausa infinita. Il segnale è che il watchdog ha
+# ripreso a contare e ha buttato il file.
 printf 'garbage' >"$TMP/pause"
 prev=$(cat "$TMP/state/fails" 2>/dev/null || echo 0)
 run

@@ -11,7 +11,6 @@ set -eu
 [ "$(id -u)" = 0 ] || { echo "serve root: ssh -t arduino@idroino \"sudo $0\""; exit 1; }
 
 SRC=$(dirname "$(readlink -f "$0")")
-APP=/home/arduino/ArduinoApps/idroponica
 ENV_FILE=/etc/idro-watchdog.env
 
 echo "→ watchdog impianto (cron ogni 5 min)"
@@ -68,7 +67,6 @@ echo "→ cron batteria da 1 a 5 minuti"
 crontab -u arduino -l 2>/dev/null |
 	sed 's|^\* \* \* \* \* \(.*litime_host_read\.py\)|*/5 * * * * \1|' |
 	crontab -u arduino -
-truncate -s 0 "$APP/config/battery_read.log" 2>/dev/null || true
 
 echo "→ retention InfluxDB → 1 anno (il brick la lascia a 168h: lo storico spariva ogni settimana)"
 INFLUX=idroponica-dbstorage-influx-1
@@ -100,6 +98,11 @@ if docker inspect "$INFLUX" >/dev/null 2>&1; then
 else
 	echo "  ATTENZIONE: container $INFLUX assente (app spenta?) — retention NON applicata"
 fi
+
+echo "→ contatori seriale: tx e rx devono salire tra le due letture (li usa il watchdog)"
+grep -H '' /proc/tty/driver/* | grep 'tx:' | cut -c1-100
+sleep 20
+grep -H '' /proc/tty/driver/* | grep 'tx:' | cut -c1-100
 
 echo
 echo "Installato. Watchdog attivo, prossimo tick entro 5 minuti."
