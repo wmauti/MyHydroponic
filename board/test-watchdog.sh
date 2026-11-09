@@ -16,7 +16,7 @@ printf 'TG_TOKEN=fake\nTG_CHAT=42\n' >"$TMP/env"
 # NB: si stubba solo `systemctl` e `sleep`. NON si stubba `reboot`: su questa board quel
 # binario non esiste, e stubbarlo aveva mascherato il bug del 17/08 (watchdog che
 # notificava riavvii mai avvenuti). Il riavvio deve passare da `systemctl reboot`.
-for c in systemctl sleep timeout; do
+for c in systemctl sleep timeout modprobe; do
 	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$TMP" >"$TMP/bin/$c"
 	chmod +x "$TMP/bin/$c"
 done
@@ -64,7 +64,18 @@ for a in "\$@"; do
 done
 cat "$TMP/status.json" 2>/dev/null || true
 EOF
-chmod +x "$TMP/bin/docker" "$TMP/bin/curl"
+# hciconfig: lo stato di hci0 sta in $TMP/hci (assente = UP RUNNING). `hciconfig hci0 up`
+# lo rimette su solo se esiste $TMP/hci_fixable, cioè se il driver ricaricato riparte.
+cat >"$TMP/bin/hciconfig" <<EOF
+#!/bin/sh
+if [ "\${2:-}" = "up" ]; then
+	echo "hciconfig \$*" >>"$TMP/calls"
+	[ -f "$TMP/hci_fixable" ] && echo "UP RUNNING" >"$TMP/hci"
+	exit 0
+fi
+printf 'hci0:\tType: Primary  Bus: UART\n\t%s\n' "\$(cat "$TMP/hci" 2>/dev/null || echo 'UP RUNNING')"
+EOF
+chmod +x "$TMP/bin/docker" "$TMP/bin/curl" "$TMP/bin/hciconfig"
 
 status() { printf '{"state":"%s","state_elapsed_sec":%s,"state_detail_full":"%s"}' "$1" "$2" "${3:-}" >"$TMP/status.json"; }
 run() {
@@ -186,6 +197,46 @@ stale
 run
 assert "lettura vecchia = bridge muto" "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" "1"
 
+# ── Bluetooth bloccato (09/11/2026) ────────────────────────────────────────
+rm -f "$TMP/state/fails" "$TMP/state/notified"
+fresh
+status IDLE 60
+mkdir -p "$TMP/app/config"
+bat() { printf '{"soc": 67, "ts": %s}' "$1" >"$TMP/app/config/battery_state.json"; }
+reloads() { calls | grep -c 'modprobe hci_uart' || true; }
+now=$(date +%s)
+
+bat "$now"
+echo "DOWN" >"$TMP/hci"
+run
+assert "batteria fresca: non tocca il Bluetooth" "$(reloads)" "0"
+
+bat $((now - 3600))
+echo "UP RUNNING" >"$TMP/hci"
+run
+assert "batteria ferma ma hci0 su: non tocca il Bluetooth" "$(reloads)" "0"
+
+echo "DOWN" >"$TMP/hci"
+touch "$TMP/hci_fixable"
+run
+assert "hci0 giù: ricarica il driver" "$(reloads)" "1"
+assert "hci0 giù: lo rialza" "$(calls | grep -c 'hciconfig hci0 up')" "1"
+assert "recupero riuscito: nessun avviso" "$(calls | grep -c 'TG.*Bluetooth')" "0"
+assert "recupero riuscito: lo scrive nel log" "$(grep -c 'Bluetooth ripartito' "$TMP/log")" "1"
+
+rm -f "$TMP/hci_fixable" "$TMP/state/bt_last"
+echo "DOWN" >"$TMP/hci"
+run
+assert "driver che non riparte: riprova" "$(reloads)" "2"
+assert "driver che non riparte: avvisa" "$(calls | grep -c 'TG.*Bluetooth')" "1"
+run
+assert "entro l'ora: non ricarica di nuovo" "$(reloads)" "2"
+echo $((now - 3700)) >"$TMP/state/bt_last"
+run
+assert "dopo un'ora: riprova" "$(reloads)" "3"
+assert "dopo un'ora: non ripete l'avviso" "$(calls | grep -c 'TG.*Bluetooth')" "1"
+rm -f "$TMP/app/config/battery_state.json" "$TMP/hci"
+
 # ── grace period ───────────────────────────────────────────────────────────
 : >"$TMP/sensors"
 echo "300.0 0.0" >"$TMP/uptime"
@@ -193,4 +244,4 @@ before=$(calls | wc -l)
 run
 assert "grace period: nessuna azione durante il boot" "$(calls | wc -l)" "$before"
 
-echo "OK — escalation, notifiche, antispam, ERROR e grace period si comportano come previsto."
+echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth e grace period si comportano come previsto."

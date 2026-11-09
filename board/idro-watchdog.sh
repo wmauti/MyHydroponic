@@ -16,6 +16,9 @@
 #    non può ripararlo: si notifica e si aspetta l'intervento. Nessun restart, che
 #    peggiorerebbe le cose azzerando lo stato.
 #
+# 3. BLUETOOTH BLOCCATO — la batteria non si legge più, l'impianto non ne risente. Si
+#    ricarica il driver, al massimo una volta l'ora.
+#
 # Salute del bridge = eta' dell'ultima lettura [SENSOR] nel log del container. Usiamo quelle
 # invece di mcu_healthy / mcu_last_ok_sec_ago dell'API perche' quei due ripartono da zero
 # a ogni riavvio dell'app: dopo un nostro restart direbbero "sano" per 10 minuti e il
@@ -24,6 +27,9 @@
 # Notifiche Telegram: opzionali. Se /etc/idro-watchdog.env non esiste o non ha il token,
 # il watchdog funziona esattamente come prima, silenzioso.
 set -u
+# Il cron di /etc/cron.d gira con PATH=/usr/bin:/bin, ma modprobe sta in /usr/sbin.
+# In coda, così gli stub di test-watchdog.sh restano davanti.
+PATH="$PATH:/usr/sbin:/sbin"
 
 # ponytail: default overridabili da env solo per poterci girare test-watchdog.sh sopra
 CONTAINER="${CONTAINER:-idroponica-main-1}"
@@ -33,6 +39,8 @@ GRACE="${GRACE:-600}"                        # nessun intervento nei primi 10 mi
 REBOOT_COOLDOWN="${REBOOT_COOLDOWN:-3600}"   # 1h tra un reboot e l'altro
 MAX_REBOOTS_DAY="${MAX_REBOOTS_DAY:-6}"      # tetto su 24h: niente loop se il watchdog sbaglia
 ERROR_NOTIFY_AFTER="${ERROR_NOTIFY_AFTER:-900}"  # ERROR da >15 min prima di disturbare
+BT_STALE_SEC="${BT_STALE_SEC:-1800}"         # batteria ferma da 30 min (6 letture perse)
+BT_RETRY_SEC="${BT_RETRY_SEC:-3600}"         # un tentativo sul Bluetooth all'ora
 APP_DIR="${APP_DIR:-/home/arduino/ArduinoApps/idroponica}"
 DIAG_DIR="${DIAG_DIR:-/var/log/idro-bridge}" # una fotografia per episodio, ultime 20
 PROC_TTY="${PROC_TTY:-/proc/tty/driver}"
@@ -129,6 +137,38 @@ if [ -f "$PAUSE_FILE" ]; then
 	fi
 	log "pausa scaduta, riprendo la sorveglianza"
 	rm -f "$PAUSE_FILE"
+fi
+
+# ── guasto 3: Bluetooth bloccato → batteria non letta, ricarico il driver ────
+# Il chip BT Qualcomm su UART si pianta: hci0 DOWN, nel kernel "Reading QCA version
+# information failed (-110)". Successo il 27/06 e il 09/11/2026 (16 ore senza letture).
+# Il lettore della batteria (cron di arduino) scrive solo errori nel suo log e la UI
+# resta sui valori vecchi. Ricaricare hci_uart lo rimette in piedi senza reboot
+# (verificato il 09/11). Gira prima del controllo del bridge, che esce dallo script.
+BAT_FILE="$APP_DIR/config/battery_state.json"
+if [ -f "$BAT_FILE" ]; then
+	bat_ts=$(python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1])).get("ts") or 0))' \
+		"$BAT_FILE" 2>/dev/null || echo 0)
+	bt_last=$(cat "$STATE/bt_last" 2>/dev/null || echo 0)
+	if [ $((now - bat_ts)) -gt "$BT_STALE_SEC" ] && [ $((now - bt_last)) -ge "$BT_RETRY_SEC" ] &&
+		hciconfig hci0 2>/dev/null | grep -q DOWN; then
+		echo "$now" >"$STATE/bt_last"
+		log "batteria ferma da $(((now - bat_ts) / 60)) min e hci0 DOWN: ricarico il driver Bluetooth"
+		modprobe -r hci_uart
+		modprobe hci_uart
+		systemctl restart bluetooth
+		hciconfig hci0 up
+		if hciconfig hci0 2>/dev/null | grep -q 'UP RUNNING'; then
+			log "Bluetooth ripartito"
+			rm -f "$STATE/bt_failed"
+		else
+			log "Bluetooth ancora giù dopo aver ricaricato il driver"
+			# Un solo avviso per serie: si riprova ogni ora, ma senza ripeterlo.
+			[ -f "$STATE/bt_failed" ] ||
+				notify "🔋 La batteria non si legge più: il Bluetooth della board è bloccato e ricaricare il driver non è bastato. Lo sblocca un riavvio della board." true
+			touch "$STATE/bt_failed"
+		fi
+	fi
 fi
 
 # Eta' dell'ultima lettura. NON `docker logs --since`: per filtrare per tempo docker

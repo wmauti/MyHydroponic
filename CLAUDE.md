@@ -125,9 +125,9 @@ caches: add the folder line; don't enumerate inside.
 │
 ├── board/                    — script di sistema della board (fuori dallo zip di deploy, si installano a mano)
 │   ├── backup-restore.sh     — backup/ripristino di config+InfluxDB+credenziali prima di un update di sistema
-│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, fotografia del guasto in /var/log/idro-bridge, restart app → reboot (1h tra i reboot, max 6 in 24h)
+│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, fotografia del guasto in /var/log/idro-bridge, restart app → reboot (1h tra i reboot, max 6 in 24h); batteria ferma da 30 min con hci0 DOWN → ricarica hci_uart (max 1/h)
 │   ├── install-board-fixes.sh — installer idempotente (watchdog + journald 200M + tailscaled quiet + cron batteria)
-│   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl finti
+│   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl/hciconfig/modprobe finti
 │
 ├── forecast/                 — analisi previsionale TimesFM, gira sul SERVER GPU (fuori dallo zip di deploy)
 │   ├── model.py              — Forecaster: SeasonalNaive / Persistence / TimesFM (3.0 o 2.5), stessa firma
