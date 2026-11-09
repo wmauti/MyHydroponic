@@ -1,3 +1,4 @@
+import bisect
 import datetime
 import math
 import time
@@ -1590,11 +1591,25 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
                 if s[2] is not None and not math.isnan(s[2]):
                     sensors.setdefault(s[1], {})[m] = s[2]
 
-        # FSM state aggregato (last)
-        for s in (db.read_samples(measure="fsm_state", start_from=start,
-                                  aggr_window=aggr, aggr_func="max", limit=20000) or []):
-            if s[2] is not None and not math.isnan(s[2]):
-                sensors.setdefault(s[1], {})["fsm_state"] = _FSM_STATE_NAMES.get(int(round(s[2])), "")
+        # Stato FSM: il DB lo ha solo alle transizioni, quindi ogni riga prende
+        # l'ultimo stato noto (fsm_state) e fsm_entered elenca gli stati entrati
+        # nella finestra (un REFILLING da 30 s sparisce dentro un 5m). Il vecchio
+        # aggr "max" sui codici lasciava vuoto l'85% delle righe e faceva vincere
+        # DRAINING=7 su tutto. Transizioni esatte dall'event-log (RETENTION_DAYS),
+        # prima di lì il "last" per finestra dal DB.
+        now_ms = int(datetime.datetime.now(tz).timestamp() * 1000)
+        trans = [(e["ts"], e["state"])
+                 for e in fsm_log.history(days=fsm_log.RETENTION_DAYS, now_ms=now_ms)]
+        log_start = trans[0][0] if trans else now_ms
+        if now_ms - d * 86_400_000 < log_start:
+            for s in (db.read_samples(measure="fsm_state", start_from=start,
+                                      aggr_window=aggr, aggr_func="last", limit=20000) or []):
+                t = _sample_ts_ms(s[1])
+                if t is not None and t < log_start and s[2] is not None and not math.isnan(s[2]):
+                    trans.append((t, _FSM_STATE_NAMES.get(int(round(s[2])), "")))
+        trans.sort()
+        trans_ts = [t for t, _ in trans]
+        aggr_ms = _EXPORT_AGGR_MIN[aggr] * 60_000
 
         # Eventi alla stessa aggregazione dei sensori: le righe si allineano e il
         # limit non tronca. Col "1m" fisso, da 14 giorni in su limit=20000 (ordine
@@ -1630,10 +1645,21 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
         # Colonne booleane 0/1 derivate dagli eventi: più comode per analisi/plot
         # (refill_event era quasi sempre vuota → sostituita da is_refilling).
         rows = ["timestamp,temp_c,ec_ms,ph_value,ph_mv,level,level_cm,fsm_state,"
-                "dosing_event,dose_source,is_dosing_ph,is_dosing_ec,is_refilling,is_manual"]
+                "dosing_event,dose_source,is_dosing_ph,is_dosing_ec,is_refilling,is_manual,"
+                "fsm_entered"]
+        prev_ms = None
         for ts in all_ts:
             iso = str(ts).replace("+00:00", "Z")  # ts è già ISO da TimeSeriesStore
             r = sensors.get(ts, {})
+            # ts di Influx = fine finestra: stato a fine finestra, entrati in (riga prima, ts]
+            ts_ms = _sample_ts_ms(ts)
+            fsm_cur = fsm_new = ""
+            if ts_ms is not None:
+                i = bisect.bisect_right(trans_ts, ts_ms)
+                lo = bisect.bisect_right(trans_ts, prev_ms if prev_ms is not None else ts_ms - aggr_ms)
+                fsm_cur = trans[i - 1][1] if i else ""
+                fsm_new = "|".join(n for _, n in trans[lo:i])
+                prev_ms = ts_ms
             ev = ev_by_ts.get(ts, {"dose": [], "source": "", "refill": ""})
             dose = ev["dose"]
             rows.append(",".join([
@@ -1644,13 +1670,14 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
                 f"{r['ph_mv']:.2f}"    if "ph_mv"    in r else "",
                 f"{r['float_ok']:.3f}" if "float_ok" in r else "",
                 f"{r['level_cm']:.1f}" if "level_cm" in r else "",
-                r.get("fsm_state", ""),
+                fsm_cur,
                 "|".join(dose),
                 ev["source"],
                 "1" if any(d.startswith("ph") for d in dose) else "0",
                 "1" if any(d.startswith("ec") for d in dose) else "0",
                 "1" if ev["refill"] else "0",
                 "1" if ev["source"] == "manual" else "0",
+                fsm_new,
             ]))
         return "\n".join(rows)
     except Exception as e:

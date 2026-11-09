@@ -124,6 +124,8 @@ class MockTimeSeriesStore:
                 "max":  "MAX(value)",
                 "min":  "MIN(value)",
                 "sum":  "SUM(value)",
+                # ponytail: colonna "bare" di SQLite, prende value dalla riga col MAX(ts_ms)
+                "last": "value, MAX(ts_ms)",
             }
             agg_expr = _AGG.get(aggr_func, "AVG(value)")
 
