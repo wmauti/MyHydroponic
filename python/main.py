@@ -953,8 +953,9 @@ def _ensure_fsm_backfill():
     viene perso): da lì in poi /api/fsm non tocca più il DB. La vecchia query
     (aggregateWindow a bucket da 1s su 7 giorni, ad OGNI richiesta, ogni 7s
     con il tab System aperto) era la singola operazione ricorrente più
-    costosa dell'app. fsm_state è un evento sparso: 1s + 'last' tiene ogni
-    transizione come punto distinto (distano sempre ≥1s)."""
+    costosa dell'app. fsm_state è un evento sparso: a 1s ogni transizione è un
+    punto distinto (distano sempre ≥1s), quindi "max" è la transizione stessa.
+    Era "last", che il brick rifiuta: sulla board il backfill falliva sempre."""
     if fsm_log.is_backfilled():
         return
     if not _fsm_backfill_lock.acquire(blocking=False):
@@ -964,7 +965,7 @@ def _ensure_fsm_backfill():
             return
         raw = db.read_samples(measure="fsm_state",
                               start_from=f"-{fsm_log.RETENTION_DAYS}d",
-                              aggr_window="1s", aggr_func="last", limit=5000) or []
+                              aggr_window="1s", aggr_func="max", limit=5000) or []
         events = []
         prev_val = None
         for s in raw:
@@ -1596,18 +1597,33 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
         # nella finestra (un REFILLING da 30 s sparisce dentro un 5m). Il vecchio
         # aggr "max" sui codici lasciava vuoto l'85% delle righe e faceva vincere
         # DRAINING=7 su tutto. Transizioni esatte dall'event-log (RETENTION_DAYS),
-        # prima di lì il "last" per finestra dal DB.
+        # prima di lì dal DB. Il brick accetta solo mean/max/min/sum ("last" dava
+        # errore e rompeva l'export oltre i 30 giorni, deploy del 09/11) e
+        # read_samples non ha una fine: si legge a 1m, a pezzi da 13 giorni (18720
+        # finestre, sotto limit, che conta anche quelle vuote: verificato sulla board).
+        # Con due stati nello stesso minuto vale il "max" (DOSING→MIXING, IDLE→
+        # IRRIGATING), tranne REFILLING+IDLE: l'impulso di rabbocco torna quasi
+        # sempre in IDLE entro il minuto. Misurato sui 30 giorni del registro: solo
+        # "max" sbaglia il 15,5% dei minuti (REFILLING tirato fino all'ora dopo),
+        # così il 4%, quasi tutto il minuto di ritardo con cui si data la transizione.
         now_ms = int(datetime.datetime.now(tz).timestamp() * 1000)
         trans = [(e["ts"], e["state"])
                  for e in fsm_log.history(days=fsm_log.RETENTION_DAYS, now_ms=now_ms)]
         log_start = trans[0][0] if trans else now_ms
-        if now_ms - d * 86_400_000 < log_start:
-            for s in (db.read_samples(measure="fsm_state", start_from=start,
-                                      aggr_window=aggr, aggr_func="last", limit=20000) or []):
-                t = _sample_ts_ms(s[1])
-                if t is not None and t < log_start and s[2] is not None and not math.isnan(s[2]):
-                    trans.append((t, _FSM_STATE_NAMES.get(int(round(s[2])), "")))
-        trans.sort()
+        back = d
+        while back > 0 and now_ms - back * 86_400_000 < log_start:
+            hi, lo = ({_sample_ts_ms(s[1]): int(round(s[2]))
+                       for s in (db.read_samples(measure="fsm_state", start_from=f"-{back}d",
+                                                 aggr_window="1m", aggr_func=f, limit=20000) or [])
+                       if s[2] is not None and not math.isnan(s[2])}
+                      for f in ("max", "min"))
+            for t, v in hi.items():
+                if t is not None and t < log_start:
+                    if (v, lo.get(t, v)) == (1, 0):   # REFILLING + IDLE
+                        v = 0
+                    trans.append((t, _FSM_STATE_NAMES.get(v, "")))
+            back -= 13
+        trans = sorted(set(trans))  # i pezzi si sovrappongono di quasi un giorno
         trans_ts = [t for t, _ in trans]
         aggr_ms = _EXPORT_AGGR_MIN[aggr] * 60_000
 

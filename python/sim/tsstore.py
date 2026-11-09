@@ -115,19 +115,21 @@ class MockTimeSeriesStore:
         Legge campioni aggregati per bucket temporale.
         Ritorna lista di tuple (0, ts_ms_centro_bucket, valore_aggregato).
         """
+        _AGG = {
+            "mean": "AVG(value)",
+            "max":  "MAX(value)",
+            "min":  "MIN(value)",
+            "sum":  "SUM(value)",
+        }
+        # Come il brick vero, che rifiuta il resto con un'eccezione: un mock che
+        # accettava "last" ha lasciato passare in SIM un export rotto sulla board.
+        if aggr_func not in _AGG:
+            raise ValueError(f"Invalid aggregation function: {aggr_func}. "
+                             f"Must be one of 'mean', 'max', 'min' or 'sum'.")
         try:
             start_ms  = _parse_start_ms(start_from)
             bucket_ms = _parse_bucket_ms(aggr_window)
-
-            _AGG = {
-                "mean": "AVG(value)",
-                "max":  "MAX(value)",
-                "min":  "MIN(value)",
-                "sum":  "SUM(value)",
-                # ponytail: colonna "bare" di SQLite, prende value dalla riga col MAX(ts_ms)
-                "last": "value, MAX(ts_ms)",
-            }
-            agg_expr = _AGG.get(aggr_func, "AVG(value)")
+            agg_expr = _AGG[aggr_func]
 
             sql = f"""
                 SELECT
