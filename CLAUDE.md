@@ -156,7 +156,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── sim/                  — SIM_MODE mocks for arduino.* libs (no hardware)
 │   │   ├── __init__.py
 │   │   ├── app.py            — MockApp (App.run shim)
-│   │   ├── bridge.py         — MockBridge (sensor drift + actuator effects; SIM_CUTOFF_MASK/SIM_CUTOFF_AT_SEC fingono un taglio del supervisore MCU, SIM_BRIDGE_MUTE_AT_SEC/SIM_BRIDGE_MUTE_FOR_SEC un bridge con le risposte perse)
+│   │   ├── bridge.py         — MockBridge (sensor drift + actuator effects; SIM_PH = pH iniziale della vasca; SIM_CUTOFF_MASK/SIM_CUTOFF_AT_SEC fingono un taglio del supervisore MCU, SIM_BRIDGE_MUTE_AT_SEC/SIM_BRIDGE_MUTE_FOR_SEC un bridge con le risposte perse)
 │   │   ├── tsstore.py        — MockTimeSeriesStore (int-ms timestamps)
 │   │   └── webui.py          — MockWebUI
 │   ├── .venv/                — generated: local SIM virtualenv

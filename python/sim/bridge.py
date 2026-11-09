@@ -39,7 +39,7 @@ class MockBridge:
         self._t0 = time.time()
 
         # stato chimico della vasca (valori "veri" prima del rumore)
-        self._tank_ph = 5.15
+        self._tank_ph = float(os.environ.get("SIM_PH", 5.15))
         self._tank_ec = 0.70
 
         # stato attuatori

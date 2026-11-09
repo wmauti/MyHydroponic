@@ -2217,6 +2217,8 @@ def start_dosing(ph_value, ec_ms) -> bool:
     Decide quale pompa usare e la attiva.
     ORDINE: EC prima, pH dopo (i nutrienti alterano il pH,
     quindi va corretto prima l'EC per evitare dosaggi inutili).
+    Se l'EC non si può correggere (troppo alta, lockout, bottiglia vuota) si
+    passa al pH: prima si usciva e il pH restava senza dosi.
 
     Ritorna True se una pompa è stata effettivamente attivata,
     False se la condizione non è trattabile (EC troppo alta, pH troppo basso,
@@ -2226,21 +2228,18 @@ def start_dosing(ph_value, ec_ms) -> bool:
     global _dose_label
     if ec_ms < EC_MIN:
         if pid_controller.is_in_lockout("ec"):
-            print("[DOSING] EC in lockout (cicli inefficaci) — nessun dosaggio")
-            return False
-        if _bottle_block_dose("nutrients", "EC"):
-            return False
-        print("[DOSING] EC bassa → nutrients_on")
-        bridge.call("nutrients_on")
-        set_pump("nutrients", True)
-        _dose_label = "EC"
-        return True
+            print("[DOSING] EC in lockout (cicli inefficaci) — niente nutrienti")
+        elif not _bottle_block_dose("nutrients", "EC"):
+            print("[DOSING] EC bassa → nutrients_on")
+            bridge.call("nutrients_on")
+            set_pump("nutrients", True)
+            _dose_label = "EC"
+            return True
     elif ec_ms > EC_MAX:
         # Nessuna pompa di diluizione disponibile: l'EC si abbassa solo irrigando
         print(f"[DOSING] EC troppo alta ({ec_ms:.3f} > {EC_MAX}) — "
               f"nessuna azione automatica possibile, diluire con irrigazione")
-        return False
-    elif ph_value > PH_MAX:
+    if ph_value > PH_MAX:
         if pid_controller.is_in_lockout("ph"):
             print("[DOSING] pH in lockout (cicli inefficaci) — nessun dosaggio")
             return False
@@ -2251,14 +2250,13 @@ def start_dosing(ph_value, ec_ms) -> bool:
         set_pump("ph_down", True)
         _dose_label = "pH"
         return True
-    elif ph_value < PH_MIN:
+    if ph_value < PH_MIN:
         # Nessuna pompa pH-up disponibile nel sistema
         print(f"[DOSING] pH basso ({ph_value:.2f} < {PH_MIN}) — "
               f"nessuna pompa pH-up disponibile, intervento manuale richiesto")
-        return False
-    else:
+    elif EC_MIN <= ec_ms <= EC_MAX:
         print("[DOSING] nessun dosaggio necessario")
-        return False
+    return False
 
 # RPC di spegnimento per pompa; dosaggio per primo (l'acido è il più pericoloso).
 _OFF_RPC = {"ph_down": "ph_down_off", "nutrients": "nutrients_off",
@@ -2689,26 +2687,21 @@ def main_loop():
                         # Se pid_enabled e decide di dosare → usa il suo output.
                         # Altrimenti fallback alle soglie classiche di Fase 1.
                         pid_decisions = _pid_decide(ph_value, ec_ms)
-                        pid_kind = None
                         pid_decision = None
-                        if pid_decisions:
-                            pid_kind, pid_decision = pid_decisions[0]
-                            # Se entrambi richiedono dosaggio, metti il secondo in coda
-                            _pid_pending_queue = [k for k, d in pid_decisions[1:]]
-                            _save_pid_queue()  # BUG FIX #6: persisti dopo assegnazione
-                        else:
-                            _pid_pending_queue.clear()
-                            _save_pid_queue()  # BUG FIX #6: persisti dopo clear
-
-                        pid_active_phys = (
-                            pid_kind is not None
-                            and pid_decision is not None
-                            and pid_decision.get("allow_dose")
-                            and not pid_decision.get("dry_run")
-                        )
                         started = False
-                        if pid_active_phys:
-                            started = _start_pid_dose(pid_kind, pid_decision)
+                        # EC prima, pH dopo; ma se la pompa dell'EC non parte (bottiglia
+                        # sotto soglia) si prova il pH nello stesso ciclo. Prima si
+                        # tentava solo il primo: dal 04 all'08/11/2026 la bottiglia
+                        # nutrienti vuota ha lasciato il pH a 6.5-6.7 per 4 giorni
+                        # senza una dose. Quelli dopo il loop partito vanno in coda.
+                        _pid_pending_queue = []
+                        for i, (pid_kind, pid_decision) in enumerate(pid_decisions):
+                            if (pid_decision.get("allow_dose") and not pid_decision.get("dry_run")
+                                    and _start_pid_dose(pid_kind, pid_decision)):
+                                started = True
+                                _pid_pending_queue = [k for k, d in pid_decisions[i + 1:]]
+                                break
+                        _save_pid_queue()  # BUG FIX #6: persisti dopo assegnazione
                         # Soglie classiche SOLO col PID in dry-run. Col PID attivo il suo
                         # rifiuto (cap orario, rumore σ, deadband, lockout, bottiglia) è
                         # la decisione: prima qui si ricadeva su start_dosing() a durata
