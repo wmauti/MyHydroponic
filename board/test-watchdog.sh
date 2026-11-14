@@ -33,9 +33,13 @@ logs)
 	*--since*) echo "error from daemon in stream: Error grabbing logs: invalid character looking for beginning of value" ;;
 	*) cat "$TMP/sensors" 2>/dev/null || true ;;
 	esac ;;
+ps) cat "$TMP/ps" 2>/dev/null || echo idroponica-main-1 ;; # file vuoto = container fermo
 *) echo "docker \$*" >>"$TMP/calls" ;;
 esac
 EOF
+# journalctl: il journal di arduino-app-cli del boot corrente sta in $TMP/journal
+printf '#!/bin/sh\ncat "%s/journal" 2>/dev/null || true\n' "$TMP" >"$TMP/bin/journalctl"
+chmod +x "$TMP/bin/journalctl"
 # `date -d` e' GNU (la board). Su macOS lo si imita SOLO nella forma usata dal watchdog,
 # `date -d <RFC3339> +%s`; il resto va al date vero. Sulla board lo stub non si installa:
 # li' il test deve esercitare il `date -d` reale.
@@ -244,4 +248,24 @@ before=$(calls | wc -l)
 run
 assert "grace period: nessuna azione durante il boot" "$(calls | wc -l)" "$before"
 
-echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth e grace period si comportano come previsto."
+# ── app non partita al boot (14/11/2026) ───────────────────────────────────
+# Dentro il GRACE si interviene solo se arduino-app-cli ha già rinunciato E il
+# container è fermo: altrimenti ci si sovrapporrebbe a un avvio in corso.
+restarts() { calls | grep -c 'app restart' || true; }
+r0=$(restarts)
+rb0=$(calls | grep -c 'systemctl reboot')
+: >"$TMP/ps"
+run
+assert "boot, app-cli non ha ancora rinunciato: aspetta" "$(restarts)" "$r0"
+echo 'ERROR Failed to start default app error="failed to start app: exit status 1"' >"$TMP/journal"
+echo "idroponica-main-1" >"$TMP/ps"
+run
+assert "boot, errore vecchio ma container su: non tocca niente" "$(restarts)" "$r0"
+: >"$TMP/ps"
+run
+assert "boot, app-cli ha rinunciato e container fermo: avvia l'app" "$(restarts)" "$((r0 + 1))"
+assert "boot: salva la diagnosi" "$(ls "$TMP"/diag/boot-*.txt 2>/dev/null | wc -l | tr -d ' ')" "1"
+assert "boot: nessun reboot" "$(calls | grep -c 'systemctl reboot')" "$rb0"
+rm -f "$TMP/ps" "$TMP/journal"
+
+echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth, avvio al boot e grace period si comportano come previsto."

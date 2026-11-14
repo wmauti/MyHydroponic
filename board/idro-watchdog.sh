@@ -1,7 +1,7 @@
 #!/bin/sh
 # Watchdog dell'impianto. Girato da cron ogni 5 minuti come root.
 #
-# Sorveglia due guasti diversi, che hanno rimedi diversi:
+# Sorveglia quattro guasti diversi, che hanno rimedi diversi:
 #
 # 1. BRIDGE MCU MUTO — l'app Python resta viva e l'API risponde 200, ma ogni RPC va in
 #    timeout e l'impianto smette di irrigare senza che nessuno se ne accorga. 14 episodi
@@ -18,6 +18,9 @@
 #
 # 3. BLUETOOTH BLOCCATO — la batteria non si legge più, l'impianto non ne risente. Si
 #    ricarica il driver, al massimo una volta l'ora.
+#
+# 4. APP NON PARTITA AL BOOT — arduino-app-cli non riprova: la si avvia subito, senza
+#    aspettare la fine del GRACE.
 #
 # Salute del bridge = eta' dell'ultima lettura [SENSOR] nel log del container. Usiamo quelle
 # invece di mcu_healthy / mcu_last_ok_sec_ago dell'API perche' quei due ripartono da zero
@@ -118,8 +121,35 @@ snapshot() {
 mkdir -p "$STATE"
 now=$(date +%s)
 
-# ponytail: durante il boot l'app non ha ancora avuto modo di parlare con l'MCU
-[ "$(cut -d. -f1 "$UPTIME_FILE")" -lt "$GRACE" ] && exit 0
+# Nei primi GRACE secondi l'app non ha ancora avuto modo di parlare con l'MCU, quindi
+# niente controllo del bridge. Con un'eccezione, il guasto 4: al boot arduino-app-cli
+# prova UNA volta ad avviare l'app predefinita e, se fallisce, non riprova. Il 14/11/2026
+# ha rinunciato dopo 22 s ("Failed to start default app ... exit status 1", Wi-Fi
+# appena comparso) e l'impianto è rimasto fermo 11 minuti, finché il controllo del
+# bridge non l'ha riavviata a fine GRACE. Si agisce solo dopo quel messaggio e a
+# container fermo, così non ci si sovrappone a un avvio ancora in corso. Prima si salva
+# cosa è successo: il servizio logga solo l'errore, non il perché.
+if [ "$(cut -d. -f1 "$UPTIME_FILE")" -lt "$GRACE" ]; then
+	if journalctl -b -u arduino-app-cli --no-pager 2>/dev/null | grep -q "Failed to start default app" &&
+		! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
+		mkdir -p "$DIAG_DIR"
+		f="$DIAG_DIR/boot-$(date +%Y%m%d-%H%M%S).txt"
+		{
+			uptime
+			echo "--- arduino-app-cli"
+			journalctl -b -u arduino-app-cli --no-pager -n 20
+			echo "--- container"
+			docker ps -a
+			echo "--- rete"
+			nmcli -t -f STATE,CONNECTIVITY general
+			echo "--- avvio dal watchdog"
+		} >"$f" 2>&1
+		log "app non partita al boot: la avvio (diagnosi: $f)"
+		timeout 240 su -l arduino -c "arduino-app-cli app restart $APP_DIR" >>"$f" 2>&1 ||
+			log "avvio app fallito, riprovo al prossimo giro"
+	fi
+	exit 0
+fi
 
 # Pausa manuale, per gli aggiornamenti di sistema: durante un update i container sono
 # giù e il watchdog li scambierebbe per un guasto, arrivando a riavviare la board a
