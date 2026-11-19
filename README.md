@@ -11,6 +11,8 @@
 <img src="https://img.shields.io/badge/MPU-Python%20%2F%20Debian-3776AB" alt="MPU Python / Debian" />
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial-orange" alt="License PolyForm Noncommercial 1.0.0" /></a>
 
+**Italiano** · [English](README.en.md)
+
 [Cosa fa](#cosa-fa) · [Interfaccia](#interfaccia) · [Sicurezza](#sicurezza) · [Come funziona](#come-funziona) · [Hardware](#hardware) · [Provalo](#provalo-senza-hardware) · [Documentazione](#documentazione)
 
 <img src="docs/assets/dashboard.png" alt="Dashboard: stato della FSM, comandi, letture e grafici di pH ed EC con i marcatori dei dosaggi" width="100%" />

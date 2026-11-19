@@ -103,6 +103,7 @@ caches: add the folder line; don't enumerate inside.
 .
 ├── CLAUDE.md                 — this file: project guide + the file index below
 ├── README.md                 — presentazione GitHub (modello WLED): hero con screenshot, funzioni, galleria, sicurezza, architettura; FSM, pinout e config in <details>
+├── README.en.md              — traduzione inglese del README, stessa struttura (link di lingua in cima a entrambi: tenerli allineati)
 ├── PRODUCT.md                — target user, design principles, accessibility (WCAG AA)
 ├── DESIGN.md                 — design system: token, tipografia, componenti, regole visive (North Star: The Chartplotter)
 ├── LIQUIDI_DESIGN.md         — liquids area + PID/predictive model design
