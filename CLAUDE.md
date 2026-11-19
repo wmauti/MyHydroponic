@@ -82,11 +82,11 @@ All tabs are pre-built in the DOM at load; "is this tab visible?" is `tab.classL
 
 ## Reference docs
 
-- `README.md` — hardware pinout, sensor/actuator tables, install steps, API table.
+- `README.md` — presentazione, sicurezza, architettura, pinout, SIM, installazione. API in `docs/API.md`, taratura del dosaggio in `docs/TARATURA.md`.
 - `PRODUCT.md` — user, design principles, accessibility (WCAG AA, `prefers-reduced-motion`).
 - `DESIGN.md` — visual system: read it before touching `assets/`.
 - `LIQUIDI_DESIGN.md` / `LIQUIDI_FASE2_TEST.md` — liquids area + PID/predictive model design and test plan.
-- `wiki/` + `WIKI.md` — local UNO Q knowledge base (datasheet, chips, Bridge RPC). Grep here before searching online for board specifics.
+- `wiki/` + `WIKI.md` — local UNO Q knowledge base (datasheet, chips, Bridge RPC). Grep here before searching online for board specifics. Solo locale: gitignored, mai nel repo (copie della documentazione Arduino).
 
 ## Project map (file index)
 
@@ -102,13 +102,13 @@ caches: add the folder line; don't enumerate inside.
 ```
 .
 ├── CLAUDE.md                 — this file: project guide + the file index below
-├── README.md                 — hardware pinout, sensor/actuator tables, install, API table
+├── README.md                 — presentazione GitHub: screenshot, sicurezza, architettura, pinout, SIM, install
 ├── PRODUCT.md                — target user, design principles, accessibility (WCAG AA)
 ├── DESIGN.md                 — design system: token, tipografia, componenti, regole visive (North Star: The Chartplotter)
 ├── LIQUIDI_DESIGN.md         — liquids area + PID/predictive model design
 ├── LIQUIDI_FASE2_TEST.md     — PID/predictive phase-2 test plan
 ├── changelog.md              — past UI/FSM bugs + fixes (read before touching dosing/FSM display)
-├── WIKI.md                   — entry index for the wiki/ UNO Q knowledge base
+├── WIKI.md                   — local only (gitignored): entry index for the wiki/ UNO Q knowledge base
 ├── LICENSE                   — project license
 ├── app.yaml                  — App Lab manifest (name IDROPONICA; bricks dbstorage_tsstore, web_ui)
 ├── deploy.sh                 — build dello zip per l'import App Lab: git archive + config vivi via ssh dalla board
@@ -117,9 +117,9 @@ caches: add the folder line; don't enumerate inside.
 ├── .gitignore                — VCS ignore rules (config/ except .gitkeep, caches, venv)
 ├── .mcp.json                 — MCP server config for Claude Code
 ├── claude-flow.config.json   — claude-flow tooling config
-├── content.md                — generated: UNO Q User Manual dump (wiki vault source cache)
-├── hot.md                    — generated: "hot cache" summary of the UNO Q wiki vault
-├── index.md                  — generated: index of the UNO Q wiki vault
+├── content.md                — generated, local only (gitignored): UNO Q User Manual dump (wiki vault source cache)
+├── hot.md                    — generated, local only (gitignored): "hot cache" summary of the UNO Q wiki vault
+├── index.md                  — generated, local only (gitignored): index of the UNO Q wiki vault
 │
 ├── backups/                  — generated: archivi di backup manuali della board (gitignored); qui gli unici con lo storico pre-05/10/2026, li ruotano solo i backup manuali (dopo altri 60). Gli automatici vanno in ~/idro-backups sul Mac
 │
@@ -150,7 +150,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── static_cache.py       — middleware ASGI sulla FastAPI del brick web_ui (`ui.app`): gzip + Cache-Control sugli asset (il brick li serve no-store); no-op in SIM
 │   ├── litime_battery.py     — LiTime battery state: snapshot() reads config/battery_state.json (+ frame parser, SIM writer) → /api/system_status battery card
 │   ├── litime_host_read.py   — one-shot BLE reader run ON THE HOST via cron (container has no D-Bus); writes config/battery_state.json
-│   ├── DFRobot_PH.py         — vendored pH sensor driver
+│   ├── DFRobot_PH.py         — vendored pH sensor driver (da DFRobot/DFRobot_PH, MIT)
 │   ├── requirements.txt      — pip deps App Lab installs in the on-device container venv (bleak)
 │   ├── requirements_sim.txt  — SIM-only pip deps (Flask, flask-socketio, requests)
 │   ├── sim/                  — SIM_MODE mocks for arduino.* libs (no hardware)
@@ -194,15 +194,17 @@ caches: add the folder line; don't enumerate inside.
 │   ├── battery_state.json    — latest LiTime reading (written by host cron / SIM, read by litime_battery.snapshot())
 │   └── phdata.txt            — pH 2-point calibration data
 │
-├── docs/                     — documentation images
-│   ├── assets/               — dashboard_mockup.png
+├── docs/                     — documentazione di dettaglio + immagini
+│   ├── API.md                — tabella di tutti gli endpoint REST (tenerla allineata a main.py)
+│   ├── TARATURA.md           — parametri PID in uso ed effetti misurati su questo impianto
+│   ├── assets/               — dashboard.png, phone.png: screenshot reali della UI in SIM, usati dal README
 │   └── docs_assets/          — climate-monitoring / hardware-setup / launch-app PNGs (+ .license)
 │
 ├── data/                     — generated: time-series data store
 │   ├── sim_tsdata.db         — SIM SQLite time-series DB
 │   └── influx-data/          — InfluxDB data dir
 │
-├── wiki/                     — local UNO Q knowledge base; grep before web (full index: WIKI.md / wiki/index.md)
+├── wiki/                     — local only (gitignored) UNO Q knowledge base; grep before web (full index: WIKI.md / wiki/index.md)
 │   ├── index.md              — wiki index
 │   ├── concepts/             — concept pages (Bridge-RPC, Bricks, Power-Management, ...)
 │   ├── domains/              — domain pages (Hardware, Software, Communication, Power, ...)
