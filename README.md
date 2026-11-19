@@ -179,4 +179,8 @@ Nella stessa cartella stanno i parametri del PID (`pid_config.json`), le bottigl
 
 ## Licenza
 
-[PolyForm Noncommercial 1.0.0](LICENSE) © 2026 Walter Mauti
+[PolyForm Noncommercial 1.0.0](LICENSE) © 2026 Walter Mauti.
+
+Puoi usarlo, modificarlo e condividerlo per scopi non commerciali: uso personale, hobby, studio, ricerca, scuole ed enti no-profit. L'uso commerciale, compreso coltivare per vendere con questo controller, non è permesso senza un accordo a parte.
+
+I componenti di terzi restano con le loro licenze: Chart.js, chartjs-plugin-annotation, socket.io e il driver `DFRobot_PH.py` (MIT), i font Open Sans e Roboto Mono (SIL OFL, in `assets/fonts/`), le immagini Arduino (MPL-2.0, con il file `.license` accanto).

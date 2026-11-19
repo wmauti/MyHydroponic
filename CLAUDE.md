@@ -109,7 +109,7 @@ caches: add the folder line; don't enumerate inside.
 ├── LIQUIDI_FASE2_TEST.md     — PID/predictive phase-2 test plan
 ├── changelog.md              — past UI/FSM bugs + fixes (read before touching dosing/FSM display)
 ├── WIKI.md                   — local only (gitignored): entry index for the wiki/ UNO Q knowledge base
-├── LICENSE                   — project license
+├── LICENSE                   — PolyForm Noncommercial 1.0.0 (solo usi non commerciali); terzi con le loro licenze
 ├── app.yaml                  — App Lab manifest (name IDROPONICA; bricks dbstorage_tsstore, web_ui)
 ├── deploy.sh                 — build dello zip per l'import App Lab: git archive + config vivi via ssh dalla board
 ├── litime_reader.ino         — parked Arduino BLE prototype; protocol reference ported to python/litime_battery.py (NOT compiled — MCU has no BLE)
