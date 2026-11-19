@@ -1,3 +1,5 @@
+# Derivato da DFRobot_PH.py di DFRobot (https://github.com/DFRobot/DFRobot_PH,
+# python/raspberrypi/DFRobot_PH.py). Licenza MIT, Copyright (c) DFRobot Co.Ltd.
 import time
 import math
 

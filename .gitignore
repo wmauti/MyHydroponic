@@ -30,6 +30,14 @@ ruvector.db
 .mcp.json
 claude-flow.config.json
 
+# Knowledge base locale sull'UNO Q: copie della documentazione Arduino, solo per uso
+# locale (non si ridistribuisce nel repo)
+wiki/
+WIKI.md
+content.md
+hot.md
+/index.md
+
 # Backup della board (contengono InfluxDB e credenziali)
 backups/
 
