@@ -102,7 +102,7 @@ caches: add the folder line; don't enumerate inside.
 ```
 .
 ├── CLAUDE.md                 — this file: project guide + the file index below
-├── README.md                 — presentazione GitHub: screenshot, sicurezza, architettura, pinout, SIM, install
+├── README.md                 — presentazione GitHub (modello WLED): hero con screenshot, funzioni, galleria, sicurezza, architettura; FSM, pinout e config in <details>
 ├── PRODUCT.md                — target user, design principles, accessibility (WCAG AA)
 ├── DESIGN.md                 — design system: token, tipografia, componenti, regole visive (North Star: The Chartplotter)
 ├── LIQUIDI_DESIGN.md         — liquids area + PID/predictive model design
@@ -197,7 +197,7 @@ caches: add the folder line; don't enumerate inside.
 ├── docs/                     — documentazione di dettaglio + immagini
 │   ├── API.md                — tabella di tutti gli endpoint REST (tenerla allineata a main.py)
 │   ├── TARATURA.md           — parametri PID in uso ed effetti misurati su questo impianto
-│   ├── assets/               — dashboard.png, phone.png: screenshot reali della UI in SIM, usati dal README
+│   ├── assets/               — dashboard.png, phone.png, dosing.png, system.png: screenshot della UI in SIM (config di default), usati dal README
 │   └── docs_assets/          — climate-monitoring / hardware-setup / launch-app PNGs (+ .license)
 │
 ├── data/                     — generated: time-series data store

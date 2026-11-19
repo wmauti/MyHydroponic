@@ -1,44 +1,70 @@
+<div align="center">
+
+<img src="assets/img/apple-touch-icon.png" alt="" width="88" />
+
 # MYHydroponic
 
-Controller a ciclo chiuso per un impianto idroponico, su **Arduino UNO Q**. Misura pH, EC, temperatura e livello della vasca, corregge da solo pH e nutrienti, irriga, rabbocca e ricircola. Lo seguo da una dashboard web, anche dal telefono.
+**Un controller a ciclo chiuso che tiene in equilibrio pH e nutrienti di un impianto idroponico, su Arduino UNO Q.**
 
-<p>
-  <img src="https://img.shields.io/badge/Hardware-Arduino_UNO_Q-00979D" alt="Arduino UNO Q" />
-  <img src="https://img.shields.io/badge/MCU-C%2B%2B%20%2F%20Zephyr-555" alt="MCU C++ / Zephyr" />
-  <img src="https://img.shields.io/badge/MPU-Python%20%2F%20Debian-3776AB" alt="MPU Python / Debian" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial-orange" alt="License PolyForm Noncommercial 1.0.0" /></a>
-</p>
+<img src="https://img.shields.io/badge/Hardware-Arduino_UNO_Q-00979D" alt="Arduino UNO Q" />
+<img src="https://img.shields.io/badge/MCU-C%2B%2B%20%2F%20Zephyr-555" alt="MCU C++ / Zephyr" />
+<img src="https://img.shields.io/badge/MPU-Python%20%2F%20Debian-3776AB" alt="MPU Python / Debian" />
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial-orange" alt="License PolyForm Noncommercial 1.0.0" /></a>
 
-<p>
-  <img src="docs/assets/dashboard.png" alt="Dashboard: stato della FSM, comandi, letture e grafici di pH ed EC" width="74%" />
-  <img src="docs/assets/phone.png" alt="Vista telefono: stato e STOP ALL in alto, navigazione in basso" width="24%" />
-</p>
+[Cosa fa](#cosa-fa) · [Interfaccia](#interfaccia) · [Sicurezza](#sicurezza) · [Come funziona](#come-funziona) · [Hardware](#hardware) · [Provalo](#provalo-senza-hardware) · [Documentazione](#documentazione)
 
-<sub>La UI vera, in simulazione (`SIM_MODE=1`): i valori sono quelli del simulatore, non dell'impianto.</sub>
+<img src="docs/assets/dashboard.png" alt="Dashboard: stato della FSM, comandi, letture e grafici di pH ed EC con i marcatori dei dosaggi" width="100%" />
+
+</div>
+
+Misura pH, EC, temperatura e livello della vasca, corregge da solo pH e nutrienti, irriga, rabbocca e ricircola. Lo segui e lo comandi da una dashboard web, anche dal telefono.
+
+Gira su un impianto vero: una vasca da 60 litri che alimenta vasi olandesi, con le pompe a batteria (LiFePO4 12 V). I parametri di dosaggio sono tarati su misure fatte lì, e sono documentati in [docs/TARATURA.md](docs/TARATURA.md).
 
 ## Cosa fa
 
-- **Dosaggio pH ed EC** con un PID per grandezza: prima l'EC, poi il pH. Ogni dose è seguita da un `MIXING` a ricircolo e da una lettura di controllo.
-- **Irrigazione** nelle ore scelte da UI, **ricircolo** orario, **rabbocco** a impulsi con il galleggiante o un sensore a ultrasuoni.
-- **Storico** di misure e stati su database time-series (1 anno), export CSV, marcatori di dosi, rabbocchi e irrigazioni sui grafici.
-- **Inventario dei liquidi**: livello delle bottiglie, consumo, autonomia stimata, efficacia misurata di ogni dose.
-- **Vista telefono**: stato e STOP ALL fissi in alto, navigazione in basso; si aggiunge alla schermata Home dell'iPhone.
-- **Batteria LiTime** (opzionale), letta via Bluetooth e mostrata nella scheda System.
-- **Funziona offline**: l'ora arriva da internet, poi dall'RTC con batteria tampone.
+**Controllo della soluzione**
+- **pH ed EC** corretti in automatico, con un PID per grandezza: prima l'EC, poi il pH. Dopo ogni dose c'è un `MIXING` a ricircolo e una lettura di controllo.
+- **Irrigazione** nelle ore scelte, **ricircolo** orario, **rabbocco** a impulsi con galleggiante o sensore a ultrasuoni.
+
+**Monitoraggio**
+- **Dashboard in tempo reale**: grafici da un'ora a un anno, con i marcatori di dosi, rabbocchi e irrigazioni; export CSV.
+- **Storico di un anno** su database time-series.
+- **Inventario dei liquidi**: livello delle bottiglie, consumo, autonomia stimata, effetto misurato di ogni dose.
+
+**Sul campo**
+- **Vista telefono** da usare con una mano: stato e STOP ALL sempre in alto. Si aggiunge alla schermata Home dell'iPhone.
+- **Batteria LiTime** letta via Bluetooth (opzionale).
+- **Anche senza rete**: l'ora arriva dall'RTC con batteria tampone.
+
+## Interfaccia
+
+<table>
+  <tr>
+    <td width="26%" valign="top"><img src="docs/assets/phone.png" alt="Vista telefono: stato e STOP ALL in alto, letture, comandi e grafico pH" /></td>
+    <td valign="top"><img src="docs/assets/dosing.png" alt="Scheda Dosing: statistiche dei dosaggi, dosaggio manuale e bottiglie" /><br /><br /><img src="docs/assets/system.png" alt="Scheda System: stato, soglie pH/EC, calibrazione EC e temporizzazioni" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Telefono</sub></td>
+    <td align="center"><sub>Scheda Dosing (dosaggi e bottiglie) e scheda System (soglie e taratura)</sub></td>
+  </tr>
+</table>
+
+<sub>Tutte le schermate vengono dalla simulazione (`SIM_MODE=1`): la UI è quella vera, i valori sono del simulatore.</sub>
 
 ## Sicurezza
 
-Un controller che accende pompe di acido deve fallire spento. Le protezioni sono a tre livelli, indipendenti:
+Un controller che accende pompe di acido deve fallire spento. Le protezioni sono tre, indipendenti tra loro:
 
-1. **Supervisore sull'MCU.** Gira ogni secondo sulla workqueue di Zephyr, anche se `loop()` è bloccato. Spegne tutto se Python non chiede i sensori per 180 s e limita ogni attuatore a un tempo massimo di accensione continua (130 s per le pompe dosatrici, 1900 s per gli altri). I tagli arrivano a Python e compaiono in UI.
-2. **Limiti del dosaggio in Python.** Dose massima per ciclo e all'ora, cooldown tra le dosi, massimo 3 tentativi tra due irrigazioni, blocco con bottiglia quasi vuota, lockout dopo cicli inefficaci o con sensore rumoroso. Il PID parte in dry-run: calcola ma non accende le pompe.
-3. **Watchdog della board.** Uno script di sistema riavvia l'app o la board se il bridge verso l'MCU smette di rispondere e avvisa su Telegram.
+1. **Supervisore sull'MCU.** Gira ogni secondo sulla workqueue di Zephyr, anche se `loop()` è bloccato. Spegne tutto se Python non chiede i sensori per 180 s e limita ogni attuatore a un tempo massimo di accensione continua (130 s le pompe dosatrici, 1900 s le altre). I tagli arrivano a Python e compaiono in UI.
+2. **Limiti del dosaggio in Python.** Dose massima per ciclo e all'ora, cooldown tra le dosi, al massimo 3 tentativi tra due irrigazioni, blocco con bottiglia quasi vuota, lockout dopo cicli inefficaci o con sensore rumoroso. Il PID parte in dry-run: calcola, ma non accende le pompe.
+3. **Watchdog della board.** Uno script di sistema riavvia l'app o la board se il bridge verso l'MCU smette di rispondere, e avvisa su Telegram.
 
-Il watchdog hardware dell'STM32 non è disponibile in questa build di Zephyr, per questo il supervisore è software.
+Il watchdog hardware dell'STM32 non è disponibile in questa build di Zephyr: per questo il supervisore è software.
 
-## Architettura
+## Come funziona
 
-Due processori sulla stessa scheda, collegati dal **Bridge RPC** di Arduino:
+L'UNO Q ha due processori sulla stessa scheda, collegati dal **Bridge RPC** di Arduino:
 
 - **MCU STM32U585** (`sketch/`, C++ su Zephyr): legge i sensori e comanda gli attuatori. Nessuna logica di processo.
 - **MPU Qualcomm QRB2210** (`python/`, Debian): macchina a stati, PID, database, API REST e Socket.IO, UI web (`assets/`).
@@ -75,7 +101,8 @@ graph TD
     Battery["Batteria LiTime"] -->|"Bluetooth"| Reader
 ```
 
-La macchina a stati ha 8 stati:
+<details>
+<summary><b>Gli 8 stati della macchina a stati</b></summary>
 
 | Stato | Cosa fa |
 |---|---|
@@ -88,14 +115,22 @@ La macchina a stati ha 8 stati:
 | `RECIRCULATING` | Ricircolo orario (2 min) |
 | `ERROR` | Blocco. Esce da solo se il livello resta OK per 5 min, oppure con `/api/error_reset` |
 
+</details>
+
 ## Hardware
 
 - **Arduino UNO Q** (SKU `ABX00162`)
-- Sonda NTC 10k (+ resistenza 10k), sonda pH analogica (es. DFRobot SEN0161), sonda EC analogica
+- Sonde analogiche di pH (es. DFRobot SEN0161) ed EC, sonda di temperatura NTC 10k
 - Galleggiante; sensore di livello a ultrasuoni UART (opzionale)
 - RTC DS1302 con quarzo 32,768 kHz e batteria CR2032
-- 4 pompe (pH Down, nutrienti, ricircolo, irrigazione) e 1 elettrovalvola 12 V per il rabbocco, con driver relè o MOSFET
+- 4 pompe (pH Down, nutrienti, ricircolo, irrigazione) e un'elettrovalvola 12 V per il rabbocco, con driver a relè o MOSFET
 - Batteria LiTime LiFePO4 12 V con Bluetooth (opzionale)
+
+> [!WARNING]
+> `A0` e `A1` **non tollerano 5 V**: alimenta le sonde a 3,3 V.
+
+<details>
+<summary><b>Collegamenti</b></summary>
 
 | Sensore | Pin | Note |
 |---|---|---|
@@ -113,11 +148,13 @@ La macchina a stati ha 8 stati:
 | Pompa ricircolo | `7` | Attiva bassa |
 | Valvola rabbocco | `6` | Attiva bassa |
 
-> `A0` e `A1` **non tollerano 5 V**: alimentare le sonde a 3,3 V. Il display OLED SSD1306 previsto dal firmware è disattivato (`OLED_ENABLED 0` in `sketch/sketch.ino`).
+Il display OLED SSD1306 previsto dal firmware è disattivato (`OLED_ENABLED 0` in `sketch/sketch.ino`).
 
-## Provarlo senza hardware
+</details>
 
-La simulazione sostituisce bridge, database e web server con dei mock (`python/sim/`) e fa girare la stessa FSM con sensori che derivano e attuatori che hanno effetto:
+## Provalo senza hardware
+
+La simulazione sostituisce bridge, database e web server con dei mock (`python/sim/`) e fa girare la stessa macchina a stati, con sensori che derivano e attuatori che hanno effetto:
 
 ```bash
 cd python
@@ -138,14 +175,12 @@ Per aggiornare una board già installata:
 ./deploy.sh
 ```
 
-Lo script richiede il repo pulito, rifiuta il deploy con un ciclo in corso (`FORCE=1` per forzarlo), sincronizza solo il codice, riavvia l'app e controlla API, MCU e retention del database. `config/` e `data/` sulla board non vengono toccati.
+Lo script vuole il repo pulito, rifiuta il deploy con un ciclo in corso (`FORCE=1` per forzarlo), sincronizza solo il codice, riavvia l'app e controlla API, MCU e retention del database. `config/` e `data/` sulla board non vengono toccati.
 
-Fuori dall'app:
+Fuori dall'app ci sono `board/`, con watchdog (si installa con `board/install-board-fixes.sh`), backup e ripristino, e `forecast/`, un'analisi previsionale che gira su un server GPU ([forecast/README.md](forecast/README.md)).
 
-- `board/`: watchdog (si installa con `board/install-board-fixes.sh`), backup e ripristino;
-- `forecast/`: analisi previsionale su un server GPU, vedi [forecast/README.md](forecast/README.md).
-
-## Configurazione
+<details>
+<summary><b>Configurazione</b></summary>
 
 Tutto si regola dalla UI. La configurazione finisce in `config/config.json`; i default stanno in `python/config_manager.py` e vengono uniti al file su disco, quindi una chiave nuova funziona anche con un file vecchio.
 
@@ -166,7 +201,9 @@ Tutto si regola dalla UI. La configurazione finisce in `config/config.json`; i d
 
 Nella stessa cartella stanno i parametri del PID (`pid_config.json`), le bottiglie (`liquids_config.json`), gli storici (`*_history.json`) e la calibrazione del pH (`phdata.txt`).
 
-**Senza rete**: se l'ora non arriva da internet e l'RTC ha la batteria scarica, la FSM si ferma finché l'ora non è valida. Si imposta da `/api/set_time/{y}/{m}/{d}/{hh}/{mm}`.
+**Senza rete**: se l'ora non arriva da internet e l'RTC ha la batteria scarica, la macchina a stati si ferma finché l'ora non è valida. Si imposta da `/api/set_time/{y}/{m}/{d}/{hh}/{mm}`.
+
+</details>
 
 ## Documentazione
 
@@ -176,6 +213,10 @@ Nella stessa cartella stanno i parametri del PID (`pid_config.json`), le bottigl
 - [PRODUCT.md](PRODUCT.md) e [DESIGN.md](DESIGN.md): a chi serve la UI e come è fatta
 - [changelog.md](changelog.md): bug passati di UI e FSM, con le correzioni
 - [Documentazione Arduino UNO Q](https://docs.arduino.cc/hardware/uno-q): specifiche ufficiali della scheda
+
+## Ringraziamenti
+
+Arduino per l'UNO Q, App Lab e il Bridge RPC; DFRobot per il driver del sensore pH; i progetti [Chart.js](https://www.chartjs.org/) e [Socket.IO](https://socket.io/), su cui si regge la dashboard.
 
 ## Licenza
 
