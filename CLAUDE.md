@@ -34,6 +34,10 @@ SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
 
 **The FSM is the spine.** `main_loop()` (bottom of `main.py`) runs every `interval` seconds: read sensors → log to DB → evaluate state → emit Socket.IO. Timed states (DOSING, MIXING, refill pulses…) are only checked on wake-up, so the loop sleeps `_sleep_budget()` = `interval` shortened to the next FSM deadline — a flat `sleep(interval)` kept a 10s dose pump on for 30s. States: `IDLE · REFILLING · IRRIGATING · DRAINING · DOSING · MIXING · RECIRCULATING · ERROR`. All transitions go through `enter_state()`, which is the single place that: writes `fsm_state` to the DB, records to `fsm_log`, pushes `state_changed` over socket, and invalidates the analytics cache. Touch state through it, never by assigning `state` directly.
 
+**Dosing is counted in pump seconds, not state seconds.** Nutrient doses longer than `timings.nutrient_pulse_sec` (30) are split into pulses with `nutrient_pause_sec` (30) of rest, all inside `DOSING`. `_dose_run` holds the running automatic dose: `set_pump(p, False)` stops its clock whoever switched the pump off (FSM, STOP ALL, MCU cut-off, failed cycles), and `_dose_bill()` charges bottle and hourly cap once. A pump found off with no `resume_at` means the dose is over: never switch it back on. Manual doses bypass `_dose_run` (`pump` None), their thread drives them.
+
+**Top-up water off (winter).** `refill.water_off` makes the FSM skip `REFILLING` on low level and keep irrigating and dosing. After `refill.low_max_hours` (72) of continuous low level it goes back to the normal path (tries the refill, then `ERROR`): with the ultrasonic sensor disabled nothing measures the water below the float, so this is the only dry-run protection. The low-level start time is on disk (`config/low_since.txt`) because the board reboots on its own.
+
 **Concurrency**: HTTP handlers (manual dose, config saves) run on a different thread from `main_loop()`. `_fsm_lock` guards every state transition and pump activation; it is acquired only around critical sections, **never held during `sleep`**. Manual operations set `_manual_op_until` — while it's in the future, `main_loop()` yields and lets the manual thread drive `DOSING→MIXING→IDLE` so the header/pumps stay coherent.
 
 **MCU failsafe ↔ Python heartbeat contract.** A supervisor on the Zephyr system workqueue (cooperative priority, runs every 1 s even if `loop()` is stuck) enforces two rules: if no `get_sensor_data` arrives for `FAILSAFE_TIMEOUT_MS` (180s) it kills all actuators — only that RPC refreshes the heartbeat, the others don't; and each actuator has a max *continuous* ON time (130 s for the dosing pumps, 1900 s for irrigation, recirculation and refill valve). Python's sensor `interval` (config `timings.interval`, max 120s) is the heartbeat. **Never let the effective Python loop interval approach 180s** or the MCU will trip mid-operation, and **keep Python's durations under the MCU caps** (dose ≤120 s, the others ≤1800 s) or the MCU cuts them short. All actuator pin writes go through `actuatorSet()`. Supervisor cut-offs reach Python as `cut_mask` (bit i = `ACT_*` order: ph_down, nutrients, recirculation, irrigation, refill; `0x80` = cause heartbeat failsafe, else max ON time). The MCU clears it on every call, in a mask separate from the `_capTrippedMask` that `loop()` consumes, so every Python read goes through `_read_sensor_data()` → `_on_mcu_cutoff()`: `pump_status` → False, ml billed with the real pump time (≤130 s), `mcu_cutoff` banner in the UI. OLED messages hold 150 s (`_OLED_MSG_HOLD_MS`) instead of being redrawn away by the slides. The heartbeat refreshes when a request reaches the MCU, not when Python gets the reply, so after `ERRORS_BEFORE_PUMPS_OFF` failed cycles `main_loop()` turns off whatever it believes is on, once per failure streak. The hardware IWDG is unavailable (no watchdog driver in the Zephyr build) — this supervisor is the only one. Sketch logging is off (`MCU_LOG 0`): every `Monitor` print is a bridge RPC with no timeout.
@@ -114,7 +118,7 @@ caches: add the folder line; don't enumerate inside.
 ├── app.yaml                  — App Lab manifest (name IDROPONICA; bricks dbstorage_tsstore, web_ui)
 ├── deploy.sh                 — build dello zip per l'import App Lab: git archive + config vivi via ssh dalla board
 ├── litime_reader.ino         — parked Arduino BLE prototype; protocol reference ported to python/litime_battery.py (NOT compiled — MCU has no BLE)
-├── .gitattributes            — export-ignore: cosa resta fuori dallo zip di deploy (md, docs/, python/sim/, deploy.sh, board/)
+├── .gitattributes            — export-ignore: cosa resta fuori dallo zip di deploy (md, docs/, python/sim/, deploy.sh, board/, evals/, litime_reader.ino)
 ├── .gitignore                — VCS ignore rules (config/ except .gitkeep, caches, venv)
 ├── .mcp.json                 — MCP server config for Claude Code
 ├── claude-flow.config.json   — claude-flow tooling config
@@ -126,9 +130,9 @@ caches: add the folder line; don't enumerate inside.
 │
 ├── board/                    — script di sistema della board (fuori dallo zip di deploy, si installano a mano)
 │   ├── backup-restore.sh     — backup/ripristino di config+InfluxDB+credenziali (KEEP=60); `install-agent` = agente launchd sul Mac, backup ogni giorno in ~/idro-backups
-│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, fotografia del guasto in /var/log/idro-bridge, restart app → reboot (1h tra i reboot, max 6 in 24h); batteria ferma da 30 min con hci0 DOWN → ricarica hci_uart (max 1/h); app non partita al boot (arduino-app-cli non riprova) → la avvia subito, diagnosi in /var/log/idro-bridge/boot-*.txt; Telegram se il backup dal Mac è fermo da 3 giorni
+│   ├── idro-watchdog.sh      — watchdog bridge MCU: cron 5 min, fotografia del guasto in /var/log/idro-bridge, restart app → reboot (1h tra i reboot, max 6 in 24h); batteria ferma da 30 min con hci0 DOWN → ricarica hci_uart (max 1/h); Wi-Fi scollegata (NetworkManager non riprova dopo un "no-secrets") → `nmcli device connect wlan0` a ogni giro; app non partita al boot (arduino-app-cli non riprova) → la avvia subito, diagnosi in /var/log/idro-bridge/boot-*.txt; Telegram se il backup dal Mac è fermo da 3 giorni, e avvisi una volta al giorno (`alert`: ritardo, ripetizione, rientro) per acqua bassa a rabbocco chiuso, bottiglie ≤15%, batteria ≤20%, pH/EC fuori soglia da 3 ore
 │   ├── install-board-fixes.sh — installer idempotente (watchdog + journald 200M + tailscaled quiet + cron batteria)
-│   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl/journalctl/hciconfig/modprobe finti
+│   └── test-watchdog.sh      — self-check dell'escalation del watchdog con docker/systemctl/journalctl/hciconfig/nmcli/modprobe finti
 │
 ├── forecast/                 — analisi previsionale TimesFM, gira sul SERVER GPU (fuori dallo zip di deploy)
 │   ├── model.py              — Forecaster: SeasonalNaive / Persistence / TimesFM (3.0 o 2.5), stessa firma
@@ -137,6 +141,9 @@ caches: add the folder line; don't enumerate inside.
 │   ├── compose.yml           — servizio `forecast` (GPU) + `collector` (raccolta ogni 30 min)
 │   ├── README.md             — avvio, comandi, baseline misurate, licenza dei pesi
 │   └── history.db            — generated: store locale (gitignored)
+│
+├── evals/                    — valutazione della FSM in SIM (fuori dallo zip di deploy)
+│   └── sim_eval.py           — controlli statici (--fast) + 5 scenari SIM: dosaggio, rabbocco ok/fallito, inverno ad acqua chiusa con dose a impulsi, limite di livello basso (--winter = solo gli ultimi due); serve un Python con requirements_sim.txt
 │
 ├── python/                   — MPU brain (Debian Linux): FSM, dosing/PID, REST + Socket.IO
 │   ├── main.py               — entry; FSM main_loop(), REST/Socket.IO handlers, enter_state()
@@ -192,6 +199,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── fsm_history.json      — persisted FSM event log
 │   ├── refill_history.json   — persisted refill event log
 │   ├── dose_history.json     — persisted dosing-cycle event log
+│   ├── low_since.txt         — da quando il livello è basso di fila (0 = ok), per il limite con l'acqua di rabbocco chiusa
 │   ├── battery_state.json    — latest LiTime reading (written by host cron / SIM, read by litime_battery.snapshot())
 │   └── phdata.txt            — pH 2-point calibration data
 │

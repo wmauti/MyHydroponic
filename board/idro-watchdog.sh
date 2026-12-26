@@ -1,7 +1,7 @@
 #!/bin/sh
 # Watchdog dell'impianto. Girato da cron ogni 5 minuti come root.
 #
-# Sorveglia quattro guasti diversi, che hanno rimedi diversi:
+# Sorveglia cinque guasti diversi, che hanno rimedi diversi:
 #
 # 1. BRIDGE MCU MUTO — l'app Python resta viva e l'API risponde 200, ma ogni RPC va in
 #    timeout e l'impianto smette di irrigare senza che nessuno se ne accorga. 14 episodi
@@ -21,6 +21,13 @@
 #
 # 4. APP NON PARTITA AL BOOT — arduino-app-cli non riprova: la si avvia subito, senza
 #    aspettare la fine del GRACE.
+#
+# 5. WI-FI CADUTA E MAI RIPRESA — l'impianto non ne risente ma la board è irraggiungibile.
+#    Si riattiva una rete salvata a ogni giro finché non si collega.
+#
+# E avvisa di quello che deve fare una persona: bottiglie quasi vuote, batteria scarica,
+# pH o EC fuori soglia da ore. Sta qui e non nell'app (Arduino ha un brick telegram_bot)
+# perché così i messaggi partono anche ad app ferma, e il token resta fuori dal container.
 #
 # Salute del bridge = eta' dell'ultima lettura [SENSOR] nel log del container. Usiamo quelle
 # invece di mcu_healthy / mcu_last_ok_sec_ago dell'API perche' quei due ripartono da zero
@@ -54,20 +61,28 @@ PAUSE_FILE="${PAUSE_FILE:-/tmp/idro-watchdog-pause}"
 ENV_FILE="${ENV_FILE:-/etc/idro-watchdog.env}"
 BACKUP_STAMP="${BACKUP_STAMP:-/home/arduino/.idro-last-backup}"  # scritto dal Mac a backup riuscito
 BACKUP_MAX_AGE="${BACKUP_MAX_AGE:-259200}"   # 3 giorni senza backup fuori dalla board
+BOTTLE_LOW_PCT=15                            # col consumo di dicembre sono ~3 giorni di acido
+BATTERY_LOW_PCT=20                           # rientra sopra BATTERY_OK_PCT, non oscilla
+BATTERY_OK_PCT=30
+RANGE_SEC=10800                              # pH/EC fuori soglia da 3 ore di fila
+ALERT_REPEAT_SEC=86400                       # se resta così, lo ricorda una volta al giorno
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
 
 # TG_TOKEN / TG_CHAT vivono fuori dal repo: sono segreti e non vanno committati.
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
 
+# -f: senza, un messaggio rifiutato da Telegram (token o chat sbagliati) passava per
+# consegnato. Nel log curl 22 = rifiutato, 6/7/28 = rete.
 notify() {
 	[ -n "${TG_TOKEN:-}" ] && [ -n "${TG_CHAT:-}" ] || return 0
-	curl -s -m 15 -o /dev/null \
+	curl -sf -m 15 -o /dev/null \
 		--data-urlencode "text=$1" \
 		--data "chat_id=$TG_CHAT" \
 		--data "disable_notification=${2:-false}" \
-		"https://api.telegram.org/bot$TG_TOKEN/sendMessage" ||
-		log "notifica Telegram fallita"
+		"https://api.telegram.org/bot$TG_TOKEN/sendMessage" && return 0
+	log "notifica Telegram fallita (curl $?)"
+	return 1
 }
 
 # Notifica solo i cambi di situazione: se il problema è lo stesso dell'ultimo giro tace,
@@ -80,6 +95,28 @@ notify_once() {
 	notify "$*"
 }
 
+# Avvisi con uno stato per ciascuno (notify_once tiene una chiave sola): possono essere
+# attivi insieme. alert CHIAVE ATTIVO RITARDO TESTO. Un invio fallito si ritenta al giro
+# dopo, perché .sent si scrive solo a messaggio consegnato.
+num() { # file vuoto o corrotto (corrente mancata durante la scrittura) = 0
+	v=$(cat "$1" 2>/dev/null)
+	case "$v" in '' | *[!0-9]*) v=0 ;; esac
+	echo "$v"
+}
+alert() {
+	f="$STATE/alert_$1"
+	if [ "$2" = 0 ]; then
+		[ -f "$f.sent" ] && notify "✅ $4" true
+		rm -f "$f.since" "$f.sent"
+		return 0
+	fi
+	[ -f "$f.since" ] || echo "$now" >"$f.since"
+	[ $((now - $(num "$f.since"))) -ge "$3" ] || return 0
+	[ $((now - $(num "$f.sent"))) -ge "$ALERT_REPEAT_SEC" ] || return 0
+	log "avviso: $4"
+	notify "$4" && echo "$now" >"$f.sent"
+}
+
 # Su questa board il binario `reboot` NON esiste (verificato 2026-08-17): chiamarlo
 # falliva in silenzio e il watchdog restava a notificare riavvii che non avvenivano,
 # con l'impianto fermo 12h. systemctl c'è ed è la via buona. Se fallisce anche quella
@@ -89,6 +126,15 @@ do_reboot() {
 	log "systemctl reboot FALLITO — la board non si riavvia da sola"
 	notify "⚠️ Impianto bloccato e non riesco a riavviare la board da solo. Serve un intervento manuale."
 	return 1
+}
+
+# Riavvio completo dell'app, sketch compreso. Da arduino-app-cli 0.15 `app restart` rifà
+# solo i container cambiati, e con l'app bloccata non è cambiato niente: serve --force. Le
+# versioni prima non hanno quel flag, lo rifiutano senza toccare l'app e si passa al
+# comando di sempre, che lì è già un riavvio completo.
+# ponytail: runuser non esiste sulla board, su da root non chiede password.
+restart_app() {
+	timeout 240 su -l arduino -c "arduino-app-cli app restart --force $APP_DIR || arduino-app-cli app restart $APP_DIR"
 }
 
 # Fotografia del guasto, PRIMA di toccare qualcosa: dopo un riavvio le prove non ci sono
@@ -147,7 +193,7 @@ if [ "$(cut -d. -f1 "$UPTIME_FILE")" -lt "$GRACE" ]; then
 			echo "--- avvio dal watchdog"
 		} >"$f" 2>&1
 		log "app non partita al boot: la avvio (diagnosi: $f)"
-		timeout 240 su -l arduino -c "arduino-app-cli app restart $APP_DIR" >>"$f" 2>&1 ||
+		restart_app >>"$f" 2>&1 ||
 			log "avvio app fallito, riprovo al prossimo giro"
 	fi
 	exit 0
@@ -226,6 +272,28 @@ if [ -f "$BAT_FILE" ]; then
 	fi
 fi
 
+# ── guasto 5: Wi-Fi caduta e mai ripresa ────────────────────────────────────
+# Se il ricollegamento fallisce con motivo "no-secrets", NetworkManager smette di provare
+# quella rete anche se la password è salvata. Il 19/12/2026 la board è rimasta fuori rete
+# una settimana così; il 26/12 è bastato riattivarla a mano, senza ridare la password.
+# `device connect` sceglie da sé una rete salvata e visibile: nessun SSID scritto qui. Si
+# agisce solo su "disconnected": durante "connecting" NetworkManager ci sta già lavorando.
+# LC_ALL=C perché nmcli traduce gli stati. Telegram parte per forza a rete tornata.
+wifi_is() { LC_ALL=C nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -qx "wlan0:$1"; }
+if wifi_is disconnected; then
+	if [ ! -f "$STATE/wifi_down" ]; then
+		echo "$now" >"$STATE/wifi_down"
+		log "Wi-Fi scollegata: la riattivo, e riprovo a ogni giro"
+	fi
+	nmcli --wait 60 device connect wlan0 >/dev/null 2>&1
+fi
+if [ -f "$STATE/wifi_down" ] && wifi_is connected; then
+	mins=$(((now - $(cat "$STATE/wifi_down")) / 60))
+	rm -f "$STATE/wifi_down"
+	log "Wi-Fi tornata, era giù da almeno $mins min"
+	notify "📶 La board era senza Wi-Fi da almeno $mins minuti: ora è di nuovo in rete." true
+fi
+
 # Eta' dell'ultima lettura. NON `docker logs --since`: per filtrare per tempo docker
 # rilegge il file json-file dall'inizio, e se contiene byte NUL — scrittura troncata da
 # uno spegnimento brusco, successo il 13/09/2026 staccando la corrente — abortisce con
@@ -255,8 +323,7 @@ if [ $((now - last_ts)) -gt "$WINDOW_SEC" ]; then
 	1)
 		snapshot
 		log "gradino 1: restart app (riparte anche lo sketch)"
-		# ponytail: runuser non esiste sulla board, su da root non chiede password.
-		timeout 240 su -l arduino -c "arduino-app-cli app restart $APP_DIR" >/dev/null 2>&1 ||
+		restart_app >/dev/null 2>&1 ||
 			log "restart app fallito"
 		;;
 	*)
@@ -304,6 +371,73 @@ fi
 fsm_state=$(printf '%s' "$fsm" | head -1 | cut -d'|' -f1)
 fsm_elapsed=$(printf '%s' "$fsm" | head -1 | cut -d'|' -f2)
 fsm_detail=$(printf '%s' "$fsm" | tail -n +2)
+
+# ── avvisi per chi cura l'impianto ──────────────────────────────────────────
+# Python decide cosa è attivo, una riga per avviso; alert() decide quando scriverlo. Un
+# dato che manca non produce la riga: l'avviso resta com'era, non "rientra". Con la
+# bottiglia già segnalata, il pH o l'EC che ne dipende non fa un secondo messaggio.
+# Un errore qui dentro resta nella pipe e non ferma la sorveglianza.
+ST="$status" SE="$(curl -s -m 15 "${API%/*}/current_sensors" 2>/dev/null)" \
+	LI="$(curl -s -m 15 "${API%/*}/liquids" 2>/dev/null)" \
+	WAS_LOW="$([ -f "$STATE/alert_battery.since" ] && echo 1)" \
+	python3 - "$BOTTLE_LOW_PCT" "$BATTERY_LOW_PCT" "$BATTERY_OK_PCT" "$RANGE_SEC" 2>>"$LOG" <<'EOF' |
+import json, os, sys
+
+bottle_low, bat_low, bat_ok, range_sec = map(int, sys.argv[1:])
+
+def load(name):
+    try:
+        return json.loads(os.environ[name])
+    except ValueError:
+        return {}
+
+def out(key, active, delay, text):
+    print(key, int(active), delay, text.replace("|", "/").replace("\n", " "), sep="|")
+
+st, se, li = load("ST"), load("SE"), load("LI")
+low = set()
+for bid, b in (li.get("bottles") or {}).items():
+    pct, ml = b.get("level_pct"), b.get("current_level_ml")
+    if pct is None or ml is None:
+        continue
+    text = f"{b.get('name') or bid}: {ml:.0f} ml ({pct:.0f}%)"
+    if pct <= bottle_low:
+        low.add(bid)
+        days = (b.get("autonomy") or {}).get("days_remaining")
+        text = (f"🧪 {text}" + (f", circa {days:.0f} giorni" if days else "") +
+                ". Ricarica la bottiglia e registra il rabbocco nell'app.")
+    out(f"bottle_{bid}", bid in low, 0, text)
+
+bat = st.get("battery") or {}
+# Lettura vecchia (Bluetooth fermo) = dato che manca.
+if bat.get("soc") is not None and (bat.get("age_sec") or 0) < 1800:
+    is_low = bat["soc"] <= (bat_ok if os.environ["WAS_LOW"] else bat_low)
+    out("battery", is_low, 0, f"🔋 Batteria scarica: {bat['soc']}%. Se si spegne, l'impianto si ferma."
+        if is_low else f"Batteria risalita al {bat['soc']}%.")
+
+# Solo ad acqua chiusa: altrimenti il livello basso lo gestisce il rabbocco, e se non
+# riesce c'è l'avviso di ERROR. Due ore: dopo ogni irrigazione è basso finché non drena.
+rf = st.get("refill") or {}
+if rf.get("water_off"):
+    h = rf.get("low_hours")
+    out("water", h is not None, 7200, "Livello dell'acqua tornato a posto." if h is None else
+        f"💧 Acqua bassa e rabbocco chiuso: aggiungi acqua a mano. Tra {max(0, rf['low_max_hours'] - h):.0f} "
+        "ore l'impianto si ferma per non far girare le pompe a secco.")
+
+th = se.get("thresholds") or {}
+for key, name, bottle, side in (("ph", "pH", "ph_down", "max"), ("ec", "EC", "nutrients", "min")):
+    v, lo, hi = se.get(key), th.get(key + "_min"), th.get(key + "_max")
+    if None in (v, lo, hi):
+        continue
+    if bottle in low and (v > hi if side == "max" else v < lo):
+        continue
+    bad = not lo <= v <= hi
+    out(key, bad, range_sec, f"📉 {name} {v:.2f} fuori soglia ({lo}-{hi}) da oltre {range_sec // 3600} ore."
+        if bad else f"{name} rientrato in soglia: {v:.2f}.")
+EOF
+	while IFS='|' read -r key active delay text; do
+		alert "$key" "$active" "$delay" "$text"
+	done
 
 if [ "$fsm_state" = "ERROR" ] && [ "$fsm_elapsed" -ge "$ERROR_NOTIFY_AFTER" ]; then
 	log "FSM in ERROR da ${fsm_elapsed}s"

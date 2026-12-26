@@ -1551,6 +1551,9 @@ function buildSettingsHTML() {
                 <div class="setting-row"><label>Recirculation (s)</label><input type="number" step="1" min="10" id="cfg-recirculation-sec" value="120"></div>
                 <div class="setting-row"><label>Refill timeout (s)</label><input type="number" step="1" min="10" id="cfg-refill-timeout-sec" value="120"></div>
                 <div class="setting-row"><label>Drain wait (s)</label><input type="number" step="1" min="10" id="cfg-drain-wait-sec" value="300"></div>
+                <div class="setting-row"><label for="cfg-water-off">Acqua di rabbocco chiusa</label><input type="checkbox" id="cfg-water-off"></div>
+                <div class="setting-row"><label for="cfg-low-max-hours">Ore massime con acqua bassa</label><input type="number" step="1" min="1" max="720" id="cfg-low-max-hours" value="72"></div>
+                <p class="setting-hint">Per l'inverno: con l'acqua chiusa il livello basso non blocca l'impianto, che continua a irrigare e dosare. Se resta basso oltre queste ore si ferma, per non far girare le pompe a secco.</p>
                 <button class="btn btn-save" onclick="saveTimings()">Save timings</button>
             </div>
 
@@ -1722,6 +1725,11 @@ async function loadSystemStatus() {
             if (el('cfg-drain-wait-sec')     && data.timings.drain_wait_sec     != null) el('cfg-drain-wait-sec').value     = data.timings.drain_wait_sec;
         }
 
+        if (data.refill) {
+            if (el('cfg-water-off'))     el('cfg-water-off').checked   = !!data.refill.water_off;
+            if (el('cfg-low-max-hours')) el('cfg-low-max-hours').value = data.refill.low_max_hours;
+        }
+
         // Calibrazione EC
         if (data.ec_calibration) {
             const ec = data.ec_calibration;
@@ -1847,6 +1855,8 @@ async function saveTimings() {
         recirculation_sec: el('cfg-recirculation-sec')?.value || '',
         refill_timeout_sec: el('cfg-refill-timeout-sec')?.value || '',
         drain_wait_sec:     el('cfg-drain-wait-sec')?.value     || '',
+        water_off:          el('cfg-water-off')?.checked ? '1' : '0',
+        low_max_hours:      el('cfg-low-max-hours')?.value || '',
     }), 'Tempi ciclo');
 }
 

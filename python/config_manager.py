@@ -27,6 +27,10 @@ DEFAULT_CONFIG = {
         "drain_wait_sec": 300,
         "recirculation_sec": 120,
         "dosing_sec": 10,
+        # Pompa nutrienti a impulsi: oltre nutrient_pulse_sec di pompa la dose si spezza,
+        # con nutrient_pause_sec di riposo tra un impulso e l'altro (la pompa fatica).
+        "nutrient_pulse_sec": 30,
+        "nutrient_pause_sec": 30,
         "mixing_sec": 300,
         "dosing_cooldown_sec": 900,
         "max_dosing_before_irrigation": 3,
@@ -51,6 +55,15 @@ DEFAULT_CONFIG = {
         "tank_empty_cm": 30.0,        # distanza con vasca vuota  (solo per % livello UI)
         "tank_full_cm": 8.0,          # distanza con vasca piena  (solo per % livello UI)
         "median_samples": 3,          # finestra mediana anti-spike sulle letture valide
+    },
+    # Acqua di rabbocco chiusa a mano (inverno): col livello basso la FSM non apre la
+    # valvola e continua a irrigare, invece di finire in ERROR dopo refill_timeout_sec.
+    # Dopo low_max_hours di livello basso di fila torna al comportamento normale (prova
+    # il rabbocco, poi ERROR): sotto il galleggiante non c'è altra misura, ed è l'unica
+    # protezione delle pompe dal girare a secco.
+    "refill": {
+        "water_off": False,
+        "low_max_hours": 72,
     },
     # Calibrazione EC: conversione lineare a 2 punti
     #   (voltage_zero → 0 mS/cm) e (voltage_ref → ec_ref_ms).

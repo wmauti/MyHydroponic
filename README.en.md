@@ -27,7 +27,7 @@ It runs a real system: a 60-litre tank feeding Dutch buckets, with the pumps on 
 
 **Solution control**
 - **pH and EC** corrected automatically, one PID per quantity: EC first, then pH. Every dose is followed by a recirculating `MIXING` and a check reading.
-- **Irrigation** at the hours you choose, hourly **recirculation**, pulsed **top-up** with a float switch or an ultrasonic sensor.
+- **Irrigation** at the hours you choose, hourly **recirculation**, pulsed **top-up** with a float switch or an ultrasonic sensor. If you shut the water off in winter, the **Acqua di rabbocco chiusa** (top-up water off) option in System keeps a low level from stopping the plant.
 
 **Monitoring**
 - **Real-time dashboard**: charts from one hour to one year, with markers for doses, top-ups and irrigations; CSV export.
@@ -60,7 +60,7 @@ A controller that switches acid pumps on must fail in the off state. There are t
 
 1. **Supervisor on the MCU.** It runs every second on the Zephyr workqueue, even when `loop()` is stuck. It turns everything off if Python stops asking for sensor data for 180 s, and caps each actuator's continuous ON time (130 s for the dosing pumps, 1900 s for the others). The cut-offs reach Python and show up in the UI.
 2. **Dosing limits in Python.** Maximum dose per cycle and per hour, cooldown between doses, at most 3 attempts between two irrigations, block when a bottle is nearly empty, lockout after ineffective cycles or with a noisy sensor. The PID starts in dry-run: it computes, but does not switch the pumps on.
-3. **Board watchdog.** A system script restarts the app or the board if the bridge to the MCU stops answering, and sends an alert on Telegram.
+3. **Board watchdog.** A system script restarts the app or the board if the bridge to the MCU stops answering. It sends Telegram alerts for these faults, low water, bottles running out, a low battery, and pH or EC out of range for hours.
 
 The STM32 hardware watchdog is not available in this Zephyr build: that is why the supervisor is software.
 
@@ -109,7 +109,7 @@ graph TD
 | State | What it does |
 |---|---|
 | `IDLE` | Waiting; checks the irrigation, dosing and recirculation schedules |
-| `REFILLING` | Pulsed top-up: valve open 60 s, pause 90 s, level re-read. More than 200 s of open valve → `ERROR` |
+| `REFILLING` | Pulsed top-up: valve open 60 s, pause 90 s, level re-read. More than 200 s of open valve → `ERROR`. Skipped while the water is declared off, until the level has been low for 72 hours in a row |
 | `IRRIGATING` | Irrigation (3 min) |
 | `DRAINING` | Waits for the runoff before recirculating (5 min) |
 | `DOSING` | pH Down or nutrient pump, for the time computed by the PID (a fixed 10 s with the classic thresholds) |

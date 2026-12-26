@@ -26,7 +26,7 @@ Sulla board la UI e le API rispondono sulla porta `7000`, in simulazione su `SIM
 
 | Metodo | Path | Descrizione |
 |---|---|---|
-| GET | `/api/config/update` | Aggiorna soglie pH/EC, intervallo, temporizzazioni, schedule |
+| GET | `/api/config/update` | Aggiorna soglie pH/EC, intervallo, temporizzazioni, schedule, rabbocco chiuso (`water_off=1`, `low_max_hours`) |
 | GET | `/api/set_time/{y}/{m}/{d}/{hh}/{mm}` `/{ss?}` | Imposta RTC manualmente (scenario offline) |
 
 ## Storico eventi e analytics

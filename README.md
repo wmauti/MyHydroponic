@@ -27,7 +27,7 @@ Gira su un impianto vero: una vasca da 60 litri che alimenta vasi olandesi, con 
 
 **Controllo della soluzione**
 - **pH ed EC** corretti in automatico, con un PID per grandezza: prima l'EC, poi il pH. Dopo ogni dose c'è un `MIXING` a ricircolo e una lettura di controllo.
-- **Irrigazione** nelle ore scelte, **ricircolo** orario, **rabbocco** a impulsi con galleggiante o sensore a ultrasuoni.
+- **Irrigazione** nelle ore scelte, **ricircolo** orario, **rabbocco** a impulsi con galleggiante o sensore a ultrasuoni. Se d'inverno chiudi l'acqua, con l'opzione **Acqua di rabbocco chiusa** (System) il livello basso non blocca più l'impianto.
 
 **Monitoraggio**
 - **Dashboard in tempo reale**: grafici da un'ora a un anno, con i marcatori di dosi, rabbocchi e irrigazioni; export CSV.
@@ -60,7 +60,7 @@ Un controller che accende pompe di acido deve fallire spento. Le protezioni sono
 
 1. **Supervisore sull'MCU.** Gira ogni secondo sulla workqueue di Zephyr, anche se `loop()` è bloccato. Spegne tutto se Python non chiede i sensori per 180 s e limita ogni attuatore a un tempo massimo di accensione continua (130 s le pompe dosatrici, 1900 s le altre). I tagli arrivano a Python e compaiono in UI.
 2. **Limiti del dosaggio in Python.** Dose massima per ciclo e all'ora, cooldown tra le dosi, al massimo 3 tentativi tra due irrigazioni, blocco con bottiglia quasi vuota, lockout dopo cicli inefficaci o con sensore rumoroso. Il PID parte in dry-run: calcola, ma non accende le pompe.
-3. **Watchdog della board.** Uno script di sistema riavvia l'app o la board se il bridge verso l'MCU smette di rispondere, e avvisa su Telegram.
+3. **Watchdog della board.** Uno script di sistema riavvia l'app o la board se il bridge verso l'MCU smette di rispondere. Avvisa su Telegram di questi guasti, dell'acqua bassa, delle bottiglie quasi finite, della batteria scarica e di pH o EC fuori soglia da ore.
 
 Il watchdog hardware dell'STM32 non è disponibile in questa build di Zephyr: per questo il supervisore è software.
 
@@ -109,7 +109,7 @@ graph TD
 | Stato | Cosa fa |
 |---|---|
 | `IDLE` | Attesa; controlla schedule di irrigazione, dosaggio e ricircolo |
-| `REFILLING` | Rabbocco a impulsi: valvola aperta 60 s, pausa 90 s, rilettura del livello. Oltre 200 s di valvola aperta → `ERROR` |
+| `REFILLING` | Rabbocco a impulsi: valvola aperta 60 s, pausa 90 s, rilettura del livello. Oltre 200 s di valvola aperta → `ERROR`. Con l'acqua dichiarata chiusa si salta, finché il livello non resta basso per 72 ore di fila |
 | `IRRIGATING` | Irrigazione (3 min) |
 | `DRAINING` | Attesa dello scolo prima del ricircolo (5 min) |
 | `DOSING` | Pompa pH Down o nutrienti, per la durata calcolata dal PID (10 s fissi con le soglie classiche) |

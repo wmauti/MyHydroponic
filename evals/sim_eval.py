@@ -15,11 +15,16 @@ Modalità:
   python3 evals/sim_eval.py --fast   # ~5s, statico: py_compile, node --check,
                                      # contratto provide_safe ↔ bridge.call,
                                      # margine interval vs failsafe MCU
-  python3 evals/sim_eval.py          # --fast + 3 scenari SIM (~4-6 min):
+  python3 evals/sim_eval.py          # --fast + 5 scenari SIM (~10 min; con --winter
+                                     # solo D ed E, ~5 min):
                                      #  A dosaggio: entra in banda, no overshoot
                                      #  B refill:   REFILLING → IDLE, valvola chiusa
                                      #  C guasto:   refill timeout → ERROR (valvola
                                      #              CHIUSA) → auto-recovery → IDLE
+
+                                     #  D inverno: acqua chiusa e livello basso,
+                                     #              irriga e dosa a impulsi lo stesso
+                                     #  E inverno: livello basso troppo a lungo → ERROR
 
 Gli scenari girano su una COPIA temporanea del working tree con config/
 pre-seminata (timing accelerati): il config e i dati di sviluppo non vengono
@@ -136,7 +141,7 @@ class Sim:
 
     _next_port = 5701
 
-    def __init__(self, cfg_overrides):
+    def __init__(self, cfg_overrides, env=None, files=None):
         self.port = Sim._next_port
         Sim._next_port += 1
         self.tmp = Path(tempfile.mkdtemp(prefix="idro_eval_"))
@@ -149,8 +154,10 @@ class Sim:
             symlinks=True)
         (self.app / "config").mkdir()
         (self.app / "config" / "config.json").write_text(json.dumps(cfg_overrides))
+        for name, text in (files or {}).items():
+            (self.app / "config" / name).write_text(text)
         self.log = open(self.tmp / "sim.log", "w")
-        env = dict(os.environ, SIM_MODE="1", SIM_PORT=str(self.port))
+        env = dict(os.environ, SIM_MODE="1", SIM_PORT=str(self.port), **(env or {}))
         self.proc = subprocess.Popen(
             [sys.executable, "main.py"], cwd=self.app / "python", env=env,
             stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -347,6 +354,95 @@ def scenario_refill_fail():
         sim.stop()
 
 
+# Come la board d'inverno: niente ultrasuoni, galleggiante LOW, valvola senza acqua.
+WINTER_ENV = {"SIM_LEVEL_CM": "29", "SIM_REFILL_BROKEN": "1"}
+
+
+def scenario_winter_pulses():
+    """D — acqua di rabbocco chiusa e livello basso: l'impianto irriga e dosa lo stesso,
+    senza aprire la valvola. La dose di nutrienti va a impulsi, scala dalla bottiglia i
+    secondi di pompa veri, e STOP ALL in pausa non la fa ripartire."""
+    print("\n== Scenario D: rabbocco chiuso, dose nutrienti a impulsi ==")
+    cfg = dict(BASE, schedule={"watering_hours": list(range(24))},
+               level_sensor={"enabled": False}, refill={"water_off": True},
+               thresholds={"ph_min": 3.0, "ph_max": 9.0, "ec_min": 1.5, "ec_max": 2.0})
+    cfg["timings"] = dict(BASE_TIMINGS, dosing_sec=20, nutrient_pulse_sec=8,
+                          nutrient_pause_sec=10, mixing_sec=8, dosing_cooldown_sec=5)
+    sim = Sim(cfg, env=WINTER_ENV)
+    try:
+        if not check(sim.wait_ready(), "SIM avviato", ""):
+            return
+        bottle = lambda: api(sim.port, "/api/liquids")["bottles"]["nutrients"]
+        before, flow = bottle()["current_level_ml"], bottle()["pump_flow_ml_min"]
+        seen, on, runs, t0 = [], False, [], time.time()
+        # irriga subito (è l'ora), poi un minuto di IDLE prima della dose (FLOW_SETTLE_SEC)
+        while time.time() - t0 < 200 and not (seen and seen[-1] == "MIXING"):
+            st = api_try(sim.port, "/api/system_status")
+            if st:
+                if not seen or seen[-1] != st["state"]:
+                    seen.append(st["state"])
+                if st["pumps"]["nutrients"] != on:
+                    on = not on
+                    runs.append(time.time())
+            time.sleep(0.1)
+        pulses = [round(b - a, 1) for a, b in zip(runs[::2], runs[1::2])]
+        pauses = [round(b - a, 1) for a, b in zip(runs[1::2], runs[2::2])]
+        check({"IRRIGATING", "DOSING"} <= set(seen) and "REFILLING" not in seen,
+              "livello basso, acqua chiusa: irriga e dosa, valvola mai aperta", "→".join(seen))
+        check(len(pulses) == 3 and all(p <= 9 for p in pulses) and abs(sum(pulses) - 20) < 2,
+              "20 s di pompa in impulsi da 8 s", f"impulsi {pulses}")
+        check(all(9 <= p <= 12 for p in pauses), "pause da 10 s", f"{pauses}")
+        used = before - bottle()["current_level_ml"]
+        check(abs(used - flow * 20 / 60) < flow * 1.5 / 60, "dalla bottiglia escono i secondi di "
+              "pompa, non le pause", f"{used:.1f} ml, attesi {flow * 20 / 60:.1f}")
+
+        # STOP ALL durante una pausa della dose successiva
+        t0, stopped = time.time(), False
+        while time.time() - t0 < 120 and not stopped:
+            st = api_try(sim.port, "/api/system_status") or {}
+            if st.get("state") == "DOSING" and st["pumps"]["nutrients"]:
+                level = bottle()["current_level_ml"]
+                while api(sim.port, "/api/system_status")["pumps"]["nutrients"]:
+                    time.sleep(0.1)
+                api(sim.port, "/api/command/stop_all")
+                stopped = True
+            time.sleep(0.1)
+        check(stopped, "seconda dose interrotta con STOP ALL in pausa")
+        used = level - bottle()["current_level_ml"] if stopped else 0
+        check(abs(used - flow * 8 / 60) < flow * 1.5 / 60, "STOP ALL: contato l'impulso già "
+              "uscito", f"{used:.1f} ml, attesi {flow * 8 / 60:.1f}")
+    finally:
+        sim.stop()
+
+
+def scenario_winter_limit():
+    """E — il livello era basso già da prima del riavvio: il conto riprende dal disco e,
+    scaduto il limite, prova il rabbocco e si ferma. Ridichiarare l'acqua chiusa dà altre ore."""
+    print("\n== Scenario E: rabbocco chiuso, livello basso oltre il limite ==")
+    cfg = dict(BASE, level_sensor={"enabled": False},
+               refill={"water_off": True, "low_max_hours": 1},
+               thresholds={"ph_min": 3.0, "ph_max": 9.0, "ec_min": 0.1, "ec_max": 5.0})
+    cfg["timings"] = dict(BASE_TIMINGS, refill_timeout_sec=10, refill_pulse_sec=10)
+    sim = Sim(cfg, env=WINTER_ENV, files={"low_since.txt": str(time.time() - 3600 + 40)})
+    try:
+        if not check(sim.wait_ready(), "SIM avviato", ""):
+            return
+        time.sleep(12)
+        st = api(sim.port, "/api/system_status")
+        check(st["refill"]["low_hours"] and st["refill"]["low_hours"] > 0.98
+              and st["state"] in ("IDLE", "RECIRCULATING"), "il conto sopravvive al riavvio",
+              f"{st['state']}, {st['refill']}")
+        got = wait_state(sim, {"ERROR"}, 90, [])
+        st = json.dumps(api(sim.port, "/api/system_status"), ensure_ascii=False)
+        check(got == "ERROR" and "rabbocco chiusa" in st, "oltre il limite → ERROR col motivo", f"{got}")
+        api(sim.port, "/api/config/update?water_off=0")
+        api(sim.port, "/api/config/update?water_off=1")
+        got = wait_state(sim, {"IDLE"}, 30, [])
+        check(got == "IDLE", "acqua ridichiarata chiusa → riparte", f"{got}")
+    finally:
+        sim.stop()
+
+
 # ============================================================================
 # Main
 # ============================================================================
@@ -361,9 +457,12 @@ def main():
             check(False, "dipendenze SIM presenti",
                   "pip install -r python/requirements_sim.txt --break-system-packages")
         else:
-            scenario_dosing()
-            scenario_refill_ok()
-            scenario_refill_fail()
+            if "--winter" not in sys.argv:
+                scenario_dosing()
+                scenario_refill_ok()
+                scenario_refill_fail()
+            scenario_winter_pulses()
+            scenario_winter_limit()
 
     fails = [r for r in RESULTS if not r[0]]
     print(f"\n{'FAIL' if fails else 'OK'}: {len(RESULTS) - len(fails)}/{len(RESULTS)} check passati"

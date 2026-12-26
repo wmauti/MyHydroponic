@@ -16,10 +16,25 @@ printf 'TG_TOKEN=fake\nTG_CHAT=42\n' >"$TMP/env"
 # NB: si stubba solo `systemctl` e `sleep`. NON si stubba `reboot`: su questa board quel
 # binario non esiste, e stubbarlo aveva mascherato il bug del 17/08 (watchdog che
 # notificava riavvii mai avvenuti). Il riavvio deve passare da `systemctl reboot`.
-for c in systemctl sleep timeout modprobe; do
+for c in systemctl sleep modprobe; do
 	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$TMP" >"$TMP/bin/$c"
 	chmod +x "$TMP/bin/$c"
 done
+# timeout: registra la chiamata ed esegue davvero il comando dato a `su -c`, contro un
+# arduino-app-cli finto. Con $TMP/cli_old fa la 0.13, che non conosce --force. Ogni
+# riavvio riuscito finisce in $TMP/restarted.
+cat >"$TMP/bin/timeout" <<EOF
+#!/bin/sh
+echo "timeout \$*" >>"$TMP/calls"
+for a in "\$@"; do :; done
+sh -c "\$a"
+EOF
+cat >"$TMP/bin/arduino-app-cli" <<EOF
+#!/bin/sh
+case "\$*" in *--force*) [ -f "$TMP/cli_old" ] && { echo "unknown flag: --force"; exit 1; } ;; esac
+echo "\$*" >>"$TMP/restarted"
+EOF
+chmod +x "$TMP/bin/timeout" "$TMP/bin/arduino-app-cli"
 mkdir -p "$TMP/proc"
 echo "1: uart:QCOM tx:100 rx:200" >"$TMP/proc/qcom_geni_uart"
 # `logs --since` risponde come la board dal 13/09/2026: errore sul log corrotto e nessuna
@@ -63,10 +78,14 @@ cat >"$TMP/bin/curl" <<EOF
 #!/bin/sh
 for a in "\$@"; do
 	case "\$a" in
-	*telegram.org*) for b in "\$@"; do case "\$b" in text=*) echo "TG \${b#text=}" >>"$TMP/calls" ;; esac; done; exit 0 ;;
+	*telegram.org*) [ -f "$TMP/tg_down" ] && case "\$1" in -*f*) exit 22 ;; *) exit 0 ;; esac; for b in "\$@"; do case "\$b" in text=*) echo "TG \${b#text=}" >>"$TMP/calls" ;; esac; done; exit 0 ;;
 	esac
 done
-cat "$TMP/status.json" 2>/dev/null || true
+case "\$*" in
+*/current_sensors*) cat "$TMP/values.json" 2>/dev/null || true ;;
+*/liquids*) cat "$TMP/liquids.json" 2>/dev/null || true ;;
+*) cat "$TMP/status.json" 2>/dev/null || true ;;
+esac
 EOF
 # hciconfig: lo stato di hci0 sta in $TMP/hci (assente = UP RUNNING). `hciconfig hci0 up`
 # lo rimette su solo se esiste $TMP/hci_fixable, cioè se il driver ricaricato riparte.
@@ -79,7 +98,19 @@ if [ "\${2:-}" = "up" ]; then
 fi
 printf 'hci0:\tType: Primary  Bus: UART\n\t%s\n' "\$(cat "$TMP/hci" 2>/dev/null || echo 'UP RUNNING')"
 EOF
-chmod +x "$TMP/bin/docker" "$TMP/bin/curl" "$TMP/bin/hciconfig"
+# nmcli: lo stato di wlan0 sta in $TMP/wifi (assente = connected). `device connect` lo
+# ricollega solo se esiste $TMP/wifi_visible, cioè se una rete salvata è a portata.
+cat >"$TMP/bin/nmcli" <<EOF
+#!/bin/sh
+case "\$*" in
+*"device connect wlan0"*)
+	echo "nmcli \$*" >>"$TMP/calls"
+	[ -f "$TMP/wifi_visible" ] || exit 4
+	echo connected >"$TMP/wifi" ;;
+*) printf 'wlan0:%s\np2p-dev-wlan0:disconnected\n' "\$(cat "$TMP/wifi" 2>/dev/null || echo connected)" ;;
+esac
+EOF
+chmod +x "$TMP/bin/docker" "$TMP/bin/curl" "$TMP/bin/hciconfig" "$TMP/bin/nmcli"
 
 status() { printf '{"state":"%s","state_elapsed_sec":%s,"state_detail_full":"%s"}' "$1" "$2" "${3:-}" >"$TMP/status.json"; }
 run() {
@@ -108,6 +139,7 @@ run
 assert "tick 1: riavvia l'app" "$(calls | grep -c 'timeout .*arduino-app-cli app restart')" "1"
 assert "tick 1: niente reboot" "$(calls | grep -c 'systemctl reboot')" "0"
 assert "tick 1: avvisa una volta" "$(calls | grep -c 'TG.*sensori')" "1"
+assert "app-cli 0.15: un solo riavvio, completo" "$(cat "$TMP/restarted")" "app restart --force $TMP/app"
 # La fotografia va presa PRIMA del restart: dopo le prove non ci sono più.
 assert "tick 1: una fotografia del guasto" "$(ls "$TMP/diag" | wc -l | tr -d ' ')" "1"
 assert "tick 1: i contatori sono letti due volte" "$(cat "$TMP"/diag/*.txt | grep -c 'rx:200')" "2"
@@ -174,7 +206,11 @@ assert "in pausa: non tocca niente" "$(calls | wc -l)" "$before"
 assert "in pausa: non conta i fallimenti" "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" "0"
 
 echo "1" >"$TMP/pause"   # scadenza nel 1970 = pausa finita
+touch "$TMP/cli_old"
+rm -f "$TMP/restarted"
 run
+assert "app-cli 0.13, senza --force: riavvia lo stesso, una volta" "$(cat "$TMP/restarted")" "app restart $TMP/app"
+rm -f "$TMP/cli_old"
 assert "pausa scaduta: torna a intervenire" "$(calls | grep -c 'app restart')" "2"
 [ -f "$TMP/pause" ] && { echo "FAIL: il file di pausa scaduto andava rimosso"; exit 1; }
 
@@ -242,6 +278,39 @@ assert "dopo un'ora: riprova" "$(reloads)" "3"
 assert "dopo un'ora: non ripete l'avviso" "$(calls | grep -c 'TG.*Bluetooth')" "1"
 rm -f "$TMP/app/config/battery_state.json" "$TMP/hci"
 
+# ── Wi-Fi caduta e mai ripresa (19/12/2026) ────────────────────────────────
+joins() { calls | grep -c 'device connect wlan0' || true; }
+wifi_tg() { calls | grep -c 'TG.*Wi-Fi' || true; }
+
+run
+assert "Wi-Fi collegata: non la tocca" "$(joins)" "0"
+echo "connecting (configuring)" >"$TMP/wifi"
+run
+assert "NetworkManager ci sta già provando: non la tocca" "$(joins)" "0"
+
+echo disconnected >"$TMP/wifi"
+run
+run
+assert "Wi-Fi giù, nessuna rete a portata: riprova a ogni giro" "$(joins)" "2"
+assert "Wi-Fi giù: una riga sola nel log" "$(grep -c 'Wi-Fi scollegata' "$TMP/log")" "1"
+assert "Wi-Fi giù: nessun avviso, non arriverebbe" "$(wifi_tg)" "0"
+
+echo $(($(date +%s) - 7200)) >"$TMP/state/wifi_down"
+touch "$TMP/wifi_visible"
+: >"$TMP/sensors" # anche a bridge muto: quel ramo esce dallo script
+run
+assert "rete a portata: la ricollega" "$(joins)" "3"
+assert "Wi-Fi tornata: avvisa con la durata" "$(calls | grep -c 'TG.*Wi-Fi da almeno 120 minuti')" "1"
+fresh
+run
+assert "Wi-Fi tornata: non tocca più niente" "$(joins)" "3"
+assert "Wi-Fi tornata: non ripete l'avviso" "$(wifi_tg)" "1"
+
+echo $(($(date +%s) - 600)) >"$TMP/state/wifi_down"
+run
+assert "tornata da sola: avvisa senza riattivarla" "$(joins)-$(wifi_tg)" "3-2"
+rm -f "$TMP/wifi" "$TMP/wifi_visible"
+
 # ── backup fuori dalla board ───────────────────────────────────────────────
 # Stato a parte da notify_once: con ERROR e backup vecchio insieme una chiave sola si
 # alternerebbe, un messaggio ogni 5 minuti, e farebbe scattare "tornato operativo".
@@ -274,6 +343,99 @@ rm -f "$TMP/backup-stamp"
 run
 assert "nessun backup mai registrato: avvisa" "$(calls | grep -c 'TG.*nessun backup registrato')" "1"
 
+# ── avvisi per chi cura l'impianto ─────────────────────────────────────────
+date +%s >"$TMP/backup-stamp"
+run
+tg() { calls | grep -c "TG.*$1" || true; }
+liq() { printf '{"bottles":{"ph_down":{"name":"pH Down","current_level_ml":%s0,"level_pct":%s,"autonomy":{"days_remaining":2.8}},"nutrients":{"name":"Nutrienti EC","current_level_ml":%s0,"level_pct":%s,"autonomy":null}}}' "$1" "$1" "$2" "$2" >"$TMP/liquids.json"; }
+val() { printf '{"ph":%s,"ec":%s,"thresholds":{"ph_min":5.5,"ph_max":6.3,"ec_min":1.5,"ec_max":2.0}}' "$1" "$2" >"$TMP/values.json"; }
+soc() { printf '{"state":"IDLE","state_elapsed_sec":60,"battery":{"soc":%s,"age_sec":%s}}' "$1" "${2:-60}" >"$TMP/status.json"; }
+ago() { echo $(($(date +%s) - $2)) >"$TMP/state/alert_$1"; }
+
+liq 50 50; val 5.9 1.7; soc 80
+before=$(calls | wc -l)
+run
+assert "tutto in ordine: nessun avviso" "$(calls | wc -l)" "$before"
+
+liq 50 4; val 5.9 0.7
+touch "$TMP/tg_down"
+run
+assert "Telegram rifiuta: lo scrive nel log" "$(grep -c 'notifica Telegram fallita (curl 22)' "$TMP/log")" "1"
+rm -f "$TMP/tg_down"
+run
+assert "bottiglia bassa: ritenta e avvisa" "$(tg 'Nutrienti EC: 40 ml (4%)')" "1"
+run
+assert "bottiglia bassa: non ripete" "$(tg 'Nutrienti EC: 40')" "1"
+ago ec.since 99999
+rm -f "$TMP/state/alert_ec.since"
+run
+assert "EC bassa per bottiglia vuota: un messaggio solo" "$(ls "$TMP/state" | grep -c alert_ec)-$(tg 'EC 0.70')" "0-0"
+ago bottle_nutrients.sent 90000
+run
+assert "bottiglia ancora bassa dopo un giorno: lo ricorda" "$(tg 'Nutrienti EC: 40')" "2"
+
+liq 12 95
+run
+assert "acido basso: avvisa coi giorni" "$(tg 'pH Down: 120 ml (12%), circa 3 giorni')" "1"
+assert "bottiglia ricaricata: lo conferma" "$(tg '✅ Nutrienti EC: 950 ml')" "1"
+liq 50 95
+
+val 6.8 1.7
+run
+assert "pH fuori soglia da poco: aspetta" "$(tg 'pH 6.80')" "0"
+ago ph.since 10900
+run
+run
+assert "pH fuori soglia da 3 ore: avvisa una volta" "$(tg 'pH 6.80 fuori soglia')" "1"
+: >"$TMP/values.json"
+run
+assert "lettura assente: non vale come rientro" "$(tg 'pH rientrato')" "0"
+val 5.9 1.7
+run
+assert "pH rientrato: lo dice" "$(tg 'pH rientrato in soglia: 5.90')" "1"
+val 6.8 1.7
+run
+ago ph.since 9000
+val 6.0 1.7
+run
+assert "rientro prima delle 3 ore: silenzio" "$(tg 'pH rientrato')" "1"
+
+soc 15 7200
+run
+assert "batteria con lettura vecchia: non avvisa" "$(tg 'Batteria scarica')" "0"
+soc 20
+run
+soc 25
+run
+assert "batteria scarica: avvisa una volta" "$(tg 'Batteria scarica: 20%')-$(tg 'Batteria')" "1-1"
+soc 31
+run
+assert "batteria risalita: lo dice" "$(tg 'Batteria risalita al 31%')" "1"
+
+water() { printf '{"state":"IDLE","state_elapsed_sec":60,"refill":{"water_off":%s,"low_max_hours":72.0,"low_hours":%s}}' "$1" "$2" >"$TMP/status.json"; }
+water false 5
+run
+assert "livello basso ma acqua aperta: ci pensa il rabbocco" "$(ls "$TMP/state" | grep -c alert_water)" "0"
+water true 0.1
+run
+assert "acqua chiusa, basso da poco: aspetta" "$(tg 'Acqua bassa')" "0"
+ago water.since 7300
+water true 2.1
+run
+run
+assert "acqua chiusa, basso da 2 ore: avvisa una volta" "$(tg 'Acqua bassa.*Tra 70 ore')" "1"
+water true null
+run
+assert "livello risalito: lo dice" "$(tg 'Livello dell.acqua tornato')" "1"
+
+# Un file di stato troncato da uno spegnimento non deve zittire gli avvisi né il resto.
+liq 50 4
+: >"$TMP/state/alert_bottle_nutrients.sent"
+printf 'non json' >"$TMP/values.json"
+run
+assert "stato troncato e risposta rotta: avvisa lo stesso" "$(tg 'Nutrienti EC: 40')" "3"
+rm -f "$TMP/state"/alert_* "$TMP/liquids.json" "$TMP/values.json"
+
 # ── grace period ───────────────────────────────────────────────────────────
 : >"$TMP/sensors"
 echo "300.0 0.0" >"$TMP/uptime"
@@ -301,4 +463,4 @@ assert "boot: salva la diagnosi" "$(ls "$TMP"/diag/boot-*.txt 2>/dev/null | wc -
 assert "boot: nessun reboot" "$(calls | grep -c 'systemctl reboot')" "$rb0"
 rm -f "$TMP/ps" "$TMP/journal"
 
-echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth, backup fermo, avvio al boot e grace period si comportano come previsto."
+echo "OK — escalation, notifiche, antispam, ERROR, Bluetooth, Wi-Fi, backup fermo, avvisi, avvio al boot e grace period si comportano come previsto."

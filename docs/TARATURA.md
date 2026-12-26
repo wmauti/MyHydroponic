@@ -14,6 +14,8 @@ Valori e misure di **questo** impianto: vasca da 60 L, vasi olandesi, bottiglie 
 
 Stanno in `config/pid_config.json` e si cambiano dalla scheda Dosing, tranne `lockout_ineffective_sec`, che richiede di modificare il file e riavviare l'app. I default nel codice sono molto più bassi: con questo impianto davano dosi troppo piccole per essere misurate.
 
+La pompa dei nutrienti va a impulsi: oltre 30 s di pompa la dose si spezza in impulsi da 30 s con 30 s di pausa (`nutrient_pulse_sec` e `nutrient_pause_sec` in `config.json`). Conta solo il tempo a pompa accesa, sia per la dose sia per la bottiglia.
+
 ## Effetto misurato (01/11/2026)
 
 | Dose | Effetto per ml |

@@ -78,7 +78,8 @@ git archive HEAD | $SSH "$BOARD" "
 "
 
 echo "→ restart app (compila sketch + provisioning: può richiedere minuti)"
-$SSH "$BOARD" "arduino-app-cli app restart $APP"
+# --force: da app-cli 0.15 il restart può essere una ricarica veloce, che non ricarica lo sketch
+$SSH "$BOARD" "arduino-app-cli app restart --force $APP"
 
 # Idempotente: garantisce l'autostart al boot (la board ha reboot spontanei;
 # senza default l'app resterebbe spenta finché qualcuno non la riavvia a mano)
