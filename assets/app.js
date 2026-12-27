@@ -481,7 +481,15 @@ function regulatorState(kind, s, stale) {
     if (stale || !s.mcu_healthy) return ['Fermo', 'bad', 'Letture ferme: nessuna dose finché non tornano.'];
     if (s.state === 'ERROR') return ['Fermo', 'bad', 'Impianto in errore: nessuna dose.'];
     if (s.state === 'DOSING' && s.state_detail === label) return ['Sta dosando', 'active', 'Dose in corso, poi miscelazione e nuova lettura.'];
-    if (!hint) return ['In fascia', 'ok', kind === 'ph' ? `Interviene quando supera ${num(lim.max)}.` : `Interviene quando scende sotto ${num(lim.min)}.`];
+    if (!hint) {
+        // Col PID, se l'altro valore è fuori fascia il ciclo di dosaggio corregge anche questo, fino alla zona morta
+        const other = kind === 'ph' ? 'ec' : 'ph', ph = kind === 'ph';
+        if (_pid?.enabled && s.regulators[other]) {
+            const db = _pid[kind].params.deadband;
+            return ['In fascia', 'ok', `Con ${ph ? "l'EC" : 'il pH'} fuori fascia interviene già ${ph ? 'sopra' : 'sotto'} ${num(_pid.setpoints[kind] + (ph ? db : -db))}.`];
+        }
+        return ['In fascia', 'ok', ph ? `Interviene quando supera ${num(lim.max)}.` : `Interviene quando scende sotto ${num(lim.min)}.`];
+    }
     const [short, full] = hint.map(comma);
     return ['Fuori fascia', 'warn', s.state === 'IDLE' ? full : `${short[0].toUpperCase()}${short.slice(1)}. ${STATES[s.state]} in corso.`];
 }

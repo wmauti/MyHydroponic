@@ -5,6 +5,7 @@
 - **Cinque pagine** al posto di sei schede di grafici più Dosing e System: Controllo, Analisi dosi, Liquidi, Taratura, Configurazione. Stato, comandi e Ferma tutto sempre a schermo, testi in italiano.
 - **Segnali e pompe**: pH, EC, temperatura, accensioni e livello basso su un solo asse del tempo, con un cursore che legge tutto nello stesso istante. Le ore del registro spostano il cursore.
 - **Regolatori**: per pH ed EC il motivo per cui non si sta dosando, ognuno il suo (`regulators` in `/api/system_status`). Prima l'acqua bassa copriva il motivo dell'EC, e con la bottiglia vuota si leggeva sempre "tra N min".
+- **Soglia d'intervento**: con l'altro valore fuori fascia il PID corregge già oltre la zona morta (pH sopra 6,00, non 6,30): la pagina ora lo dice.
 - **Dose manuale con acqua chiusa**: la pagina la bloccava per livello basso anche quando il server l'accettava.
 - **Dopo un salvataggio** si rileggono solo i campi salvati: prima si perdeva ciò che si stava scrivendo negli altri riquadri.
 - **Previsione dei consumi**: i giorni senza dosi contano zero. Saltandoli prevedeva 700 ml al giorno di nutrienti.
