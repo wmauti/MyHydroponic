@@ -1,249 +1,109 @@
 ---
 name: MyHydroponic
-description: Instrument panel for a closed-loop hydroponic controller.
+description: Control-room console for a closed-loop hydroponic controller.
 colors:
-  instrument-teal: "#00b8bb"
-  instrument-teal-light: "#006467"
-  night-water: "#0f1923"
-  chart-panel: "#172331"
-  input-well: "#1D2937"
-  raised-panel: "#212D3C"
-  panel-line: "#243246"
-  readout-white: "#e0e6ed"
-  bezel-grey: "#97a5b3"
-  daylight-deck: "#DAE3E3"
-  daylight-panel: "#ECF1F1"
-  daylight-header: "#F4F7F7"
-  daylight-input: "#F8FAFA"
-  daylight-line: "#C9D2D2"
-  ink: "#2C353A"
-  ink-secondary: "#5a656c"
-  state-ok: "#4cbb83"
-  state-ok-light: "#246745"
-  state-active: "#41b1cd"
-  state-active-light: "#006280"
-  state-warn: "#e0a233"
-  state-warn-light: "#825213"
-  state-danger: "#ed7c69"
-  state-danger-light: "#9d3429"
-  stop-red: "#d82c1b"
-  irrigate-blue: "#1f76b0"
-  on-color: "#F4F8F8"
+  accent: "#F2E9D8"
+  accent-light: "#2B2A28"
+  bg: "#141414"
+  bg-light: "#E4E3E0"
+  panel: "#1E1E1F"
+  panel-light: "#FAFAF8"
+  raised: "#2B2B2D"
+  raised-light: "#ECEBE8"
+  line: "#39393C"
+  line-light: "#CFCDC8"
+  edge: "#77777D"
+  edge-light: "#807E79"
+  text: "#ECEBE8"
+  text-light: "#1F1F1E"
+  text-2: "#AFAEAB"
+  text-2-light: "#56544F"
+  ph: "#B99DF8"
+  ph-light: "#6B3FB5"
+  ec: "#45CFC4"
+  ec-light: "#006978"
+  water: "#64AAF6"
+  water-light: "#1D52B0"
+  ok: "#6CC48F"
+  ok-light: "#23683F"
+  warn: "#E8B04A"
+  warn-light: "#7D4E08"
+  danger: "#F48C7C"
+  danger-light: "#A32A1D"
+  stop: "#C62717"
 typography:
-  display:
-    fontFamily: "Roboto Mono, monospace"
-    fontSize: "30px"
-    fontWeight: 700
-    lineHeight: 1.05
-    letterSpacing: "0.5px"
-  headline:
-    fontFamily: "Roboto Mono, monospace"
-    fontSize: "24px"
-    fontWeight: 700
-  title:
-    fontFamily: "Roboto Mono, monospace"
-    fontSize: "13px"
-    fontWeight: 600
-    letterSpacing: "1px"
-  body:
-    fontFamily: "Open Sans, sans-serif"
-    fontSize: "13px"
-    fontWeight: 400
-  label:
-    fontFamily: "Roboto Mono, monospace"
-    fontSize: "11px"
-    fontWeight: 600
-    letterSpacing: "0.8px"
-rounded:
-  sm: "4px"
-  md: "6px"
-  lg: "8px"
-  xl: "10px"
-  section: "12px"
-spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  lg: "16px"
-components:
-  button-irrigate:
-    backgroundColor: "{colors.irrigate-blue}"
-    textColor: "{colors.on-color}"
-    rounded: "{rounded.md}"
-    padding: "8px 16px"
-    height: "40px"
-  button-stop:
-    backgroundColor: "{colors.stop-red}"
-    textColor: "{colors.on-color}"
-    rounded: "{rounded.md}"
-    padding: "8px 16px"
-    height: "40px"
-  button-secondary:
-    backgroundColor: "transparent"
-    textColor: "{colors.readout-white}"
-    rounded: "{rounded.md}"
-    padding: "8px 16px"
-    height: "40px"
-  button-save:
-    backgroundColor: "{colors.instrument-teal}"
-    textColor: "{colors.night-water}"
-    rounded: "{rounded.md}"
-  input-field:
-    backgroundColor: "{colors.input-well}"
-    textColor: "{colors.readout-white}"
-    rounded: "{rounded.md}"
-    padding: "6px 10px"
-  state-badge:
-    typography: "{typography.display}"
-    rounded: "{rounded.lg}"
-    padding: "6px 18px"
-  readout-tile:
-    backgroundColor: "{colors.chart-panel}"
-    textColor: "{colors.readout-white}"
-    rounded: "{rounded.xl}"
-    padding: "14px 16px"
-  tab-active:
-    backgroundColor: "{colors.raised-panel}"
-    textColor: "{colors.instrument-teal}"
-    rounded: "{rounded.lg}"
+  reading: { fontFamily: "Roboto Mono", fontSize: "30px", fontWeight: 600 }
+  state: { fontFamily: "Open Sans", fontSize: "22px", fontWeight: 700 }
+  title: { fontFamily: "Open Sans", fontSize: "14px", fontWeight: 700 }
+  body: { fontFamily: "Open Sans", fontSize: "14px", fontWeight: 400 }
+  value: { fontFamily: "Roboto Mono", fontSize: "14px", fontWeight: 400 }
+  axis: { fontFamily: "Roboto Mono", fontSize: "12px", fontWeight: 400 }
+rounded: { control: "4px", slab: "6px" }
 ---
 
 # Design System: MyHydroponic
+
+I token vivono in cima a `assets/style.css` (`:root` e `[data-theme="dark"]`): questo file dice come si usano.
 
 ## 1. Overview
 
 **Creative North Star: "The Chartplotter"**
 
-The UI is the instrument at the helm of a boat: it sits in a dim cabin, stays calm for hours, and is trusted without a second look. PRODUCT.md puts it plainly: "closer to a marine chartplotter or a Grafana board than to a smart-home consumer app". Every surface exists to report a measurement or accept a command. Nothing celebrates, nothing idles for effect.
+The UI is the instrument at the helm of a boat: it sits in a dim cabin, stays calm for hours, and is trusted without a second look. The operator works the plant from here, so the page is a console: dense, aligned, one screen that answers what the plant is doing, why, and what it did before. It rejects smart-garden apps, SaaS hero metrics and decorative animation (see PRODUCT.md).
 
-Two postures share one system. On the laptop the operator sits down for a long tuning session, so density wins: panels side by side, tables, PID parameters, six tabs of charts. On the iPhone the same operator wants a one-handed check and a command, so the screen collapses to the essentials: the state and STOP ALL fixed at the top, navigation fixed at the bottom, values in a single panel. Same tokens, same words, different density. The break is at 600px wide, or 480px tall in landscape.
+Five pages: **Controllo** (operate), **Analisi dosi** (did it work), **Liquidi** (what is left), **Taratura** (loops, pump flow, probes), **Configurazione** (thresholds, durations, hours, pump tests, export). Each fact has one home. State, commands and STOP stay on screen everywhere.
 
-The system rejects smart-garden consumer apps (Click & Grow, AeroGarden, Plantum: soft leaves, curved gradients, cute icons, cottagecore IoT), SaaS-cream hero metrics, and decorative animation.
+Break: 860px turns two columns into one; 600px wide, or 480px tall in landscape, is the phone.
 
-**Key Characteristics:**
-- Dark by default, for a screen read in a dim room; the light theme is a full peer, not an afterthought.
-- Monospaced tabular numerals for everything that changes.
-- One accent; every other color is a status with a meaning.
-- Flat tonal layers, separated by hairlines rather than shadows.
-- Motion only on a change of state.
+## 2. Layout
 
-## 2. Colors
+- **One slab, not cards.** The panels of a page sit in one grid with a 1px gap over `line`: hairlines divide, space does not. No panel inside a panel, no shadows.
+- **State deck** (sticky): state in words, when it began and what comes next, the start commands, **Ferma tutto**, then the phase strip.
+- **Phase strip**: the path actually running (irrigation, dose or refill), planned durations, the current phase outlined with a thin progress line.
+- **Dose…** opens a strip under the deck, never a modal. It states the ml, or why the dose is blocked.
+- **Phone**: state and Ferma tutto fixed on top, pages fixed at the bottom, everything else in one column: loops, plant, signals, log. It is for a quick check in the garden: the chart opens on request, and the idle phase strip and the tuning rows are left out.
 
-A restrained marine palette: blue-tinted neutrals, one teal accent, four status colors.
+## 3. Signals
 
-### Primary
-- **Instrument Teal** (dark `instrument-teal`, light `instrument-teal-light`): current selection, primary save action, keyboard focus, section titles in System. Never a decoration.
+The signature element. pH, EC, water temperature (tank level when the ultrasonic sensor is on) and the pump lanes share one time axis, so cause and effect are read vertically.
 
-### Secondary
-The status vocabulary. These four colors are the only ones that may mean something about the plant, each with a brighter dark-theme variant and a deeper light-theme variant. Every one ships with its soft tint at 10 to 16% opacity for badge backgrounds.
-- **State OK** (`state-ok`): IDLE, sensors in range, confirmed saves.
-- **State Active** (`state-active`): a cycle is running (IRRIGATING, RECIRCULATING, REFILLING, DOSING, MIXING).
-- **State Warn** (`state-warn`): DRAINING and conditions that need attention soon.
-- **State Danger** (`state-danger`): ERROR and out-of-range values.
+- Each trace has the color of its quantity. The stretch outside the band turns `warn`; the band itself is a faint tint of the same color. Temperature has no band: nothing acts on it.
+- Traces are separated by a gap and a rule, so two of them can never be read as one line. Each name wears its quantity's color.
+- Lanes are labelled by position and name; a pump takes the color of the quantity it moves, `warn` is low level, `danger` is errors. A run is at least 2px wide.
+- The cursor (pointer, finger, arrow keys, or a click on a log time) reads every value and running pump at the same instant.
+- Missing history is a gap, never a joined line. Lanes disappear at scales where they would be a solid bar, and a note says so.
 
-### Tertiary
-Fixed action colors, identical in both themes.
-- **Stop Red** (`stop-red`): STOP ALL only.
-- **Irrigate Blue** (`irrigate-blue`): the single filled start action.
+## 4. Color
 
-### Neutral
-- **Night Water** (`night-water`): page background, dark theme.
-- **Chart Panel** (`chart-panel`): panels, cards, header and bottom bars.
-- **Input Well** (`input-well`) and **Raised Panel** (`raised-panel`): fields and the active tab, one step up from the panel.
-- **Panel Line** (`panel-line`): every border and divider.
-- **Readout White** (`readout-white`) and **Bezel Grey** (`bezel-grey`): primary and secondary text.
-- **Daylight Deck**, **Daylight Panel**, **Daylight Header**, **Daylight Input**, **Daylight Line**, **Ink** and **Ink Secondary**: the same roles in the light theme.
+**Graphite.** Every surface, text and the accent (cream on dark, ink on light) is neutral, so the only live colors on screen say something about the plant.
 
-### Named Rules
-**The Earned Red Rule.** Red is reserved for what is wrong now and for STOP ALL. If every value on screen is red, none of them is an alarm: on the phone the alarm is the value in red plus ⚠, never a red frame around the tile.
+**The Color Code.** Violet `ph` is pH and acid, turquoise `ec` is EC and nutrients, blue `water` is temperature, level, irrigation, recirculation and top-up. Same meaning on every page: value, trace, pump, bottle, dose. In the DOM it is `data-q`, in CSS `--q`. A square of the color sits before the name, so the code is learned by reading. It says *what*, never *how it is going*: that is ok, warn, danger.
 
-**The One Voice Rule.** Teal marks selection and the primary action. It never colors an inactive element or decorates a surface.
+- **Accent** marks selection, focus, links and the save action. Nothing else. It is close to the text color, so it never works alone: selection is filled or underlined, links are underlined.
+- **Ok / warn / danger** describe the plant. `warn` is out of band or needs attention; `danger` is a fault.
+- **Stop** fills one button.
 
-**The Label Rule.** Color never travels alone: every status carries a word, an icon or a shape, so the UI survives colorblindness and long sessions.
+**The Earned Red Rule.** Red is for faults and Ferma tutto. Out of band is amber, in the badge and on the trace; the number keeps the color of its quantity.
 
-## 3. Typography
+**The Label Rule.** Every status carries a word: "In fascia", "Fuori fascia", "Sta dosando", "Fermo".
 
-**Body Font:** Open Sans (with sans-serif)
-**Label/Mono Font:** Roboto Mono (with monospace)
+**The Reason Rule.** When the plant could act and does not, the panel says why in a full sentence. The sentence comes from the server (`regulators` in `/api/system_status`); the page never guesses it.
 
-**Character:** Roboto Mono does the measuring, Open Sans does the explaining. Both are self-hosted, because the UI must load offline over LAN or Tailscale.
+## 5. Typography
 
-### Hierarchy
-- **Display** (700, 30px, line-height 1.05): the FSM state badge, the two-second answer. 16px on the phone, where it lives in the fixed top bar.
-- **Headline** (700, 24px, Roboto Mono): live readouts. 26px on the phone for the same glance from further away.
-- **Title** (600, 13px, 1px tracking, uppercase, Roboto Mono): panel and section titles.
-- **Body** (400, 12 to 13px, Open Sans): descriptions, table text, hints. Buttons use 700 at 12px, tabs 500 at 12px.
-- **Label** (600, 11px, 0.8px tracking, uppercase, Roboto Mono): readout labels and pump indicators.
+Roboto Mono measures (tabular numerals, right aligned, comma decimals), Open Sans explains. Both are self-hosted. Sentence case, no tracked capitals. Nothing under 12px. Hints stay under 75 characters a line. Every number has its unit; a stale reading is struck through and its loop reads "Fermo".
 
-### Named Rules
-**The Tabular Rule.** Every changing number is Roboto Mono with `font-variant-numeric: tabular-nums`. Numbers in a column line up, and that alignment is how anomalies are spotted.
+## 6. Controls
 
-**The Unit Rule.** A number never appears without its unit and, where it can go stale, its age.
+- Buttons: 1px `edge` outline, 4px radius, 34px high, 44px on touch. Save buttons are accent outlines. A disabled button has its reason in `title` or next to it.
+- Single choice (periods, durations): joined buttons with `aria-pressed`, the chosen one filled.
+- Fields: label left, value right, 16px text on the phone or iOS zooms.
+- Live refreshes update text only and never a field the operator may be typing in.
 
-**The 16px Field Rule.** On the phone every input is at least 16px. Below that iOS zooms the page at each tap.
+## 7. Don'ts
 
-## 4. Elevation
-
-Flat. Depth comes from tonal steps (Night Water, Chart Panel, Raised Panel) and 1px Panel Line hairlines. Shadows are limited to a barely visible card lift (`0 1px 2px` at 20 to 30% black in the dark theme, 5 to 6% in the light theme) and to toasts, the one element that truly floats.
-
-### Shadow Vocabulary
-- **Panel lift** (`box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3)`): resting cards, dark theme.
-- **Hairline ring** (`box-shadow: inset 0 0 0 1px var(--border-card)`): outline buttons, drawn inside the box.
-- **Toast** (`box-shadow: 0 4px 16px rgba(0,0,0,0.4)`): transient messages only.
-
-### Named Rules
-**The No-Glow Rule.** Nothing glows. A healthy component has no halo, no pulse and no gradient. If a surface looks lit from inside, it is wrong.
-
-## 5. Components
-
-### Buttons
-Square-shouldered and plain, like hardware keys.
-- **Shape:** gently curved (6px), 40px high on desktop, 44px minimum on touch.
-- **Primary:** IRRIGATE is the only filled start action, in Irrigate Blue.
-- **Secondary:** MIX and REFILL are outlined with an inset hairline; hover tints them teal.
-- **Emergency:** STOP ALL is filled Stop Red and isolated from the others: behind a divider on desktop, fixed in the top bar on the phone, reachable from every view.
-- **Focus:** 2px teal outline, 2px offset.
-- **Disabled:** dimmed, and busy buttons say so.
-
-### Chips
-- **Pump indicators:** 8px radius, mono 11px, LED dot plus the word ON or OFF. On the phone only running pumps appear, next to the next irrigation time.
-
-### Cards / Containers
-- **Corner Style:** 10px for readouts, 12px for sections.
-- **Background:** Chart Panel on Night Water.
-- **Shadow Strategy:** panel lift at most.
-- **Border:** 1px Panel Line.
-- **Internal Padding:** 14px 16px; 10px 12px on the phone.
-- **Phone:** readouts are not cards. They share one panel divided by 1px hairlines, pH and EC first.
-
-### Inputs / Fields
-- **Style:** Input Well fill, 1px Panel Line, 6px radius, right-aligned Roboto Mono.
-- **Focus:** the border turns teal.
-- **Live data:** config inputs fill only on tab entry. Background refreshes update status text and never touch a value the operator may be typing.
-
-### Navigation
-- **Desktop:** a single rounded bar of tabs below the readouts, time ranges and views separated by a divider. Active tab: Raised Panel fill, teal text, weight 700.
-- **Phone:** fixed bottom bar with four text items (Live, Grafici, Dosing, System). Active item: teal text and a 2px line along the top edge. Time ranges appear in a row above the bar only inside Grafici.
-
-### State Badge
-The signature element. State name in mono with a leading glyph (⏸ ▶ ↻ ↑ ● ≈ ⚠ ✖), status color on its soft tint, a countdown beside it, and a thin progress line for timed states.
-
-## 6. Do's and Don'ts
-
-### Do:
-- **Do** answer "is anything wrong?" within 2 seconds of opening any view.
-- **Do** carry every status with a word or shape as well as a color.
-- **Do** keep the state and STOP ALL on screen in every phone view.
-- **Do** keep touch targets at 44px minimum and inputs at 16px on the phone.
-- **Do** honor `prefers-reduced-motion`, and keep state transitions at 200ms or less.
-- **Do** define colors as tokens on `:root` and `[data-theme="dark"]`, and check WCAG AA in both themes.
-
-### Don't:
-- **Don't** drift toward smart-garden consumer apps: "soft leaves, curved gradients, cute icons, cottagecore IoT".
-- **Don't** use SaaS-cream hero metrics: "giant number + tiny label + gradient accent".
-- **Don't** add decorative animation: "idle pulses, looped breathing effects, animated gradient backgrounds".
-- **Don't** rely on red and green alone for OK and alert.
-- **Don't** use gradient text, glassmorphism, or colored side stripes wider than 1px. Existing `.settings-section` stripes on desktop are debt, not a pattern.
-- **Don't** frame a tile in red for an out-of-range value on the phone.
-- **Don't** repeat the desktop header above every phone view: that block once pushed the content to 657px of an 812px screen.
-- **Don't** mix time ranges and views in one phone navigation row.
+- No side stripes over 1px, gradients, glow, glass, or nested cards.
+- No modal except the browser's own confirm before liquid leaves a bottle or a level is reset.
+- No looping animation; transitions at 200ms or less, off with `prefers-reduced-motion`.
+- No color without a word, no contrast below WCAG AA in either theme.
+- No FSM code names in the page: Italian words on screen, the internal name in the `title`.

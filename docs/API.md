@@ -18,7 +18,7 @@ Non è una password: chi è nella tua rete può comunque comandare l'impianto. L
 
 | Metodo | Path | Descrizione |
 |---|---|---|
-| GET | `/api/system_status` | Stato FSM, pompe, prossima irrigazione, uptime, batteria, salute MCU, guasti da riparare a mano: file di configurazione messi da parte, database fermo, letture impossibili (`alerts`) |
+| GET | `/api/system_status` | Stato FSM, pompe, prossima irrigazione, uptime, batteria, salute MCU, guasti da riparare a mano: file di configurazione messi da parte, database fermo, letture impossibili (`alerts`); perché ogni regolatore non sta correggendo (`regulators`: `[breve, esteso]` o `null` se il valore è in fascia); ora della scheda (`time`) |
 | GET | `/api/current_sensors` | Letture attuali + soglie |
 | GET | `/get_samples/{resource}/{start}/{aggr_window}` | Serie storiche dal time-series store (usato dai grafici) |
 | GET | `/api/debug/time` | Diagnostica orologio: sorgente attiva, età sync rete, RTC vs system time |
@@ -44,7 +44,7 @@ Non è una password: chi è nella tua rete può comunque comandare l'impianto. L
 | Metodo | Path | Descrizione |
 |---|---|---|
 | GET | `/api/fsm` `/{days?}` | Storico transizioni FSM (event-log in memoria) |
-| GET | `/api/chart_events/{days}` | Eventi per i marcatori sui grafici pH/EC: dosaggi (pompa, ml, sorgente), rabbocchi, irrigazioni (max 30 gg) |
+| GET | `/api/chart_events/{days}` | Eventi per il registro e i grafici: dosaggi (pompa, ml, sorgente, pH ed EC prima e dopo), rabbocchi, irrigazioni (max 30 gg) |
 | GET | `/api/dosaggio` `/{days?}` | Storico dosaggi con pH/EC before/after |
 | GET | `/api/refills` `/{days?}` | Storico ricariche bottiglie (event-log) |
 | GET | `/api/export_csv` `/{days?}/{aggr?}` | Export CSV delle serie dal DB |

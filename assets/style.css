@@ -2,2430 +2,399 @@
  * SPDX-FileCopyrightText: Copyright (C) ARDUINO SRL (http://www.arduino.cc)
  * SPDX-License-Identifier: MPL-2.0
  *
- * MyHydroponic dashboard theme: instrument-grade, dark/light, quiet motion.
+ * MyHydroponic: postazione di controllo. Regole visive in DESIGN.md.
  */
 
-/* fonts.css è caricato via <link> in index.html: l'@import qui creava un
-   round-trip seriale (style.css scaricato → poi scoperta dei font). */
+/* fonts.css è caricato via <link> in index.html: l'@import qui ritardava i font */
 
-/* ================================================================
- *  CSS CUSTOM PROPERTIES (THEMING)
- * ================================================================ */
+/* ---------- Colori ---------- */
 
 :root, [data-theme="light"] {
-    --bg-body: #DAE3E3;
-    --bg-card: #ECF1F1;
-    --bg-card-glass: #EFF3F3;
-    --bg-header: #F4F7F7;
-    --bg-tabs: #ECF1F1;
-    --bg-tab-active: #F8FAFA;
-    --bg-input: #F8FAFA;
-    --bg-kpi: #F2F5F5;
-    --bg-spinner: #ECF1F1;
-    --text-primary: #2C353A;
-    --text-secondary: #5a656c;
-    --text-muted: #57666d;
-    --text-on-color: #FAFCFC;
-    --border-card: #C9D2D2;
-    --border-tab: #C9D2D2;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.06);
-    --shadow-glass: 0 1px 2px rgba(0, 0, 0, 0.05);
-    --accent: #006467;
-    --accent-glow: rgba(0, 129, 132, 0.12);
-    --btn-stop: #d82c1b;
-    --btn-irrig: #1f76b0;
-    --table-stripe: rgba(0, 0, 0, 0.03);
-    --table-hover: rgba(0, 0, 0, 0.06);
-    --nodata-bg: #ECF1F1;
-
-    /* Semantic state tokens (Restrained four-token system). */
-    --state-neutral:    #246745;
-    --state-neutral-bg: rgba(44, 128, 86, 0.10);
-    --state-accent:    #006280;
-    --state-accent-bg: rgba(0, 122, 158, 0.10);
-    --state-warn:    #825213;
-    --state-warn-bg: rgba(184, 116, 26, 0.10);
-    --state-danger:    #9d3429;
-    --state-danger-bg: rgba(176, 58, 46, 0.12);
+    color-scheme: light;
+    --bg: #E4E3E0;
+    --panel: #FAFAF8;
+    --raised: #ECEBE8;
+    --line: #CFCDC8;
+    --edge: #807E79;         /* contorno dei comandi: 3:1 sul pannello */
+    --text: #1F1F1E;
+    --text-2: #56544F;
+    --accent: #2B2A28;
+    --on-accent: #FAFAF8;
+    --ph: #6B3FB5;           /* pH e acido */
+    --ec: #006978;           /* EC e nutrienti */
+    --water: #1D52B0;        /* acqua: temperatura, irrigazione, ricircolo, rabbocco */
+    --ok: #23683F;
+    --warn: #7D4E08;
+    --danger: #A32A1D;
+    --danger-bg: #F6DAD5;
+    --stop: #C62717;
+    --on-stop: #FFF8F6;
 }
 
 [data-theme="dark"] {
-    --bg-body: #0f1923;
-    --bg-card: #172331;
-    --bg-card-glass: #1A2735;
-    --bg-header: #172331;
-    --bg-tabs: #172331;
-    --bg-tab-active: #212D3C;
-    --bg-input: #1D2937;
-    --bg-kpi: #172331;
-    --bg-spinner: #0f1923;
-    --text-primary: #e0e6ed;
-    --text-secondary: #97a5b3;
-    --text-muted: #93a1ae;
-    --text-on-color: #F4F8F8;
-    --border-card: #243246;
-    --border-tab: #243246;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-glass: 0 1px 2px rgba(0, 0, 0, 0.2);
-    --accent: #00b8bb;
-    --accent-glow: rgba(0, 184, 187, 0.12);
-    --btn-stop: #d82c1b;
-    --btn-irrig: #1f76b0;
-    --table-stripe: rgba(255, 255, 255, 0.02);
-    --table-hover: rgba(255, 255, 255, 0.05);
-    --nodata-bg: #0f1923;
-
-    /* Semantic state tokens (dark variants, brighter for contrast). */
-    --state-neutral:    #4cbb83;
-    --state-neutral-bg: rgba(76, 187, 131, 0.14);
-    --state-accent:    #41b1cd;
-    --state-accent-bg: rgba(65, 177, 205, 0.14);
-    --state-warn:    #e0a233;
-    --state-warn-bg: rgba(224, 162, 51, 0.14);
-    --state-danger:    #ed7c69;
-    --state-danger-bg: rgba(231, 85, 61, 0.16);
+    color-scheme: dark;
+    --bg: #141414;
+    --panel: #1E1E1F;
+    --raised: #2B2B2D;
+    --line: #39393C;
+    --edge: #77777D;
+    --text: #ECEBE8;
+    --text-2: #AFAEAB;
+    --accent: #F2E9D8;
+    --on-accent: #1B1A18;
+    --ph: #B99DF8;           /* pH e acido */
+    --ec: #45CFC4;           /* EC e nutrienti */
+    --water: #64AAF6;        /* acqua: temperatura, irrigazione, ricircolo, rabbocco */
+    --ok: #6CC48F;
+    --warn: #E8B04A;
+    --danger: #F48C7C;
+    --danger-bg: #3D2320;
+    --stop: #C62717;
+    --on-stop: #FFF8F6;
 }
 
-/* ================================================================
- *  BASE
- * ================================================================ */
+/* Codice colori: data-q dice di che grandezza si parla, chi sta dentro usa --q */
+[data-q="ph"] { --q: var(--ph); }
+[data-q="ec"] { --q: var(--ec); }
+[data-q="water"] { --q: var(--water); }
+td[data-q]:not([data-q=""])::before, .panel[data-q] h2::before, .readout [data-q] dt::before {
+    content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 2px; background: var(--q);
+}
+.readout [data-q] dd { color: var(--q); }
+
+/* ---------- Base ---------- */
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
     margin: 0;
-    padding: 20px;
-    background: var(--bg-body);
-    color: var(--text-primary);
-    font-family: 'Open Sans', sans-serif;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    transition: background-color 0.35s ease, color 0.35s ease;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 'Open Sans', sans-serif;
+    -webkit-text-size-adjust: 100%;
 }
 
-[data-theme="dark"] body {
-    min-height: 100vh;
-    min-height: 100dvh;   /* 100vh include la barra del browser su mobile */
-}
+.app { max-width: 1680px; margin: 0 auto; padding: 0 16px 24px; }
 
-.app-container {
-    max-width: 1300px;
-    width: 100%;
-}
+h2 { margin: 0; font-size: 14px; font-weight: 700; line-height: 1.3; }
+p { margin: 0; }
+b, .num, dd, td.num, .readout dd, .clock { font-family: 'Roboto Mono', monospace; font-variant-numeric: tabular-nums; }
 
-/* ================================================================
- *  HEADER
- * ================================================================ */
+.hint { color: var(--text-2); font-size: 13px; max-width: 75ch; }
+.unit { color: var(--text-2); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+.bad { color: var(--danger); }
+.active { color: var(--q, var(--water)); }
 
-/* Header reads center-first: FSM state is the centerpiece;
-   brand sits in the corner where the eye lands last. */
-.header {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    width: 100%;
-    margin-bottom: 24px;
-    gap: 16px 28px;
-}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.header-left {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    justify-self: start;
-}
+/* ---------- Comandi ---------- */
 
-.header-state {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
-    justify-self: start;
-    min-width: 220px;
-}
-
-.header-right {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    justify-self: end;
-    flex-wrap: wrap;
-}
-
-.brand-mark {
-    color: var(--text-secondary);
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.2;
-    letter-spacing: 0.4px;
-}
-
-.server-clock {
-    font-family: "Roboto Mono", monospace;
-    font-size: 12px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.4px;
-}
-
-.arduino-logo {
-    height: 18px;
-    width: auto;
-    opacity: 0.7;
-}
-
-/* ── State timer + progress bar ───────────────────────────────── */
-.state-timer {
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-muted);
-    width: 220px;
-    text-align: center;
-    letter-spacing: 0.5px;
-    font-variant-numeric: tabular-nums;
-    transition: color 0.2s;
-}
-.state-timer.urgent { color: var(--state-danger); }  /* <10s rimasti */
-.state-progress-wrap {
-    height: 3px;
-    border-radius: 2px;
-    background: var(--border-card);
-    overflow: hidden;
-    width: 220px;
-}
-.state-progress-bar {
-    height: 100%;
-    width: 0%;
-    border-radius: 2px;
-    transition: width 1s linear, background-color 0.2s;
-}
-
-.status-value {
-    font-size: 14px;
-    font-weight: 700;
-    color: var(--text-primary);
-    padding: 4px 10px;
-    border-radius: 6px;
-    background: var(--bg-input);
-    font-family: 'Roboto Mono', monospace;
-    transition: background-color 0.2s, color 0.2s;
-}
-
-/* Header centerpiece — the operator's 2-second "is the system OK?" answer. */
-.status-value-lg {
-    font-size: 30px;
-    font-weight: 700;
-    line-height: 1.05;
-    padding: 6px 18px;
-    border-radius: 8px;
-    letter-spacing: 0.5px;
-}
-.status-value-lg::before { font-size: 0.85em; }
-
-/* Semantic state tokens carry the OK/active/warn/danger meaning;
-   the state name carries which specific phase. Glyph prefix adds
-   shape distinction so status isn't communicated by color alone. */
-.status-value.IDLE          { color: var(--state-neutral); background: var(--state-neutral-bg); }
-.status-value.IRRIGATING    { color: var(--state-accent);  background: var(--state-accent-bg);  }
-.status-value.RECIRCULATING { color: var(--state-accent);  background: var(--state-accent-bg);  }
-.status-value.REFILLING     { color: var(--state-accent);  background: var(--state-accent-bg);  }
-.status-value.DOSING        { color: var(--state-accent);  background: var(--state-accent-bg);  }
-.status-value.MIXING        { color: var(--state-accent);  background: var(--state-accent-bg);  }
-.status-value.DRAINING      { color: var(--state-warn);    background: var(--state-warn-bg);    }
-.status-value.ERROR         { color: var(--bg-body); background: var(--state-danger);     }
-
-.status-value::before { margin-right: 4px; font-weight: 400; }
-.status-value.IDLE::before          { content: "⏸"; }
-.status-value.IRRIGATING::before    { content: "▶"; }
-.status-value.RECIRCULATING::before { content: "↻"; }
-.status-value.REFILLING::before     { content: "↑"; }
-.status-value.DOSING::before        { content: "●"; }
-.status-value.MIXING::before        { content: "≈"; }
-.status-value.DRAINING::before      { content: "⚠"; }
-.status-value.ERROR::before         { content: "✖"; }
-
-.actions {
-    display: flex;
-    gap: 8px;
-}
-
-/* ================================================================
- *  BUTTONS
- * ================================================================ */
+button, input, select { font: inherit; color: inherit; }
 
 .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: none;
-    border-radius: 6px;
-    padding: 8px 16px;
-    min-height: 40px;
-    font-family: 'Open Sans', sans-serif;
-    font-size: 12px;
-    font-weight: 700;
+    min-height: 34px;
+    padding: 5px 14px;
+    border: 1px solid var(--edge);
+    border-radius: 4px;
+    background: var(--raised);
+    font-weight: 600;
     cursor: pointer;
-    transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
-    outline: none;
-    letter-spacing: 0.5px;
+    transition: background-color 0.15s ease-out;
 }
+.btn:hover:not(:disabled) { background: var(--line); }
+.btn:disabled { color: var(--text-2); border-color: var(--line); background: transparent; cursor: not-allowed; }
+.btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.btn-save { border-color: var(--accent); color: var(--accent); background: transparent; }
+.btn-stop, .btn-stop:hover:not(:disabled) { background: var(--stop); border-color: var(--stop); color: var(--on-stop); font-weight: 700; }
+.btn-stop:hover:not(:disabled) { filter: brightness(1.12); }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* FIX 03 — azioni secondarie (avvii) in stile outline: un solo primario pieno.
-   .btn.btn-secondary-action: deve battere `.btn-action { color: white }` (dopo
-   nel sorgente, stessa specificità), altrimenti in tema chiaro il testo sparisce. */
-.btn.btn-secondary-action {
-    background: transparent;
-    color: var(--text-primary);
-    box-shadow: inset 0 0 0 1px var(--border-card);
-}
-.btn.btn-secondary-action:hover { background: var(--accent-glow); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
-
-/* Divisore prima dello STOP di emergenza, isolato a destra. */
-.actions-divider {
-    width: 1px;
-    align-self: stretch;
-    margin: 4px 4px;
-    background: var(--border-card);
-}
-
-.btn:active { transform: translateY(1px); }
-
-/* Keyboard focus indication: visible without spraying focus rings
-   on every mouse click. Matches the accent token across themes. */
-.btn:focus-visible,
-.tab:focus-visible,
-.btn-page:focus-visible,
-.btn-range:focus-visible,
-.btn-aggr:focus-visible,
-.btn-test-dur:focus-visible,
-.btn-pump-test:focus-visible,
-.btn-dose:focus-visible,
-.hour-chip:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-}
-
-/* Tabular-numerics utility: apply to any element rendering a
-   changing numeric value so digits keep column-alignment as they
-   tick. Pairs with Roboto Mono for full instrument feel. */
-.num,
-.kpi-value,
-.kpi-range,
-.dose-sensor-value,
-.dose-duration-value,
-.liquids-info-v,
-.liquids-level-pct,
-.liquids-level-ml,
-.sysinfo-value,
-.data-table td {
-    font-variant-numeric: tabular-nums;
-}
-.btn-action { color: white; }
-.btn-irrig  { background-color: var(--btn-irrig); }
-.btn-irrig:hover  { background-color: #185d8a; }
-.btn-stop   { background-color: var(--btn-stop); }
-.btn-stop:hover   { background-color: #c0392b; }
-
-/* Stato "sistema occupato": pulsanti di avvio disabilitati durante ciclo attivo.
-   pointer-events: none previene il click anche senza JS disabled. */
-.btn-action:disabled,
-.btn-action.btn-busy {
-    opacity: 0.55;
-    cursor: not-allowed;
-    filter: grayscale(15%);
-    transform: none !important;
-}
-
-/* Enhanced STOP ALL button styles */
-.btn-stop-heavy {
-    background-color: var(--btn-stop);
-    border: 2px solid var(--btn-stop);
-    font-size: 12px;
-    padding: 10px 16px;
-}
-
-.btn-stop-heavy:hover {
-    background-color: #c0392b;
-    border-color: #943126;
-}
-
-/* Active state for STOP ALL (when held) */
-.btn-stop-heavy:active {
-    background-color: #943126;
-    border-color: #64221a;
-    transform: translateY(2px);
-}
-
-.btn-theme {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 40px;
-    height: 40px;
-    background: var(--bg-input);
-    color: var(--text-primary);
-    border: 1px solid var(--border-card);
-    font-size: 18px;
-    padding: 0;
-    border-radius: 8px;
-    line-height: 1;
-}
-.btn-theme:hover {
-    background: var(--accent-glow);
-}
-
-.btn-export {
-    background: var(--bg-card-glass);
-    color: var(--accent);
-    border: 1px solid var(--border-card);
-    font-size: 11px;
-    padding: 6px 12px;
-}
-.btn-export:hover {
-    background: var(--accent-glow);
-}
-
-.export-row {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 8px;
-}
-
-/* ================================================================
- *  PUMP STATUS BAR
- * ================================================================ */
-
-/* Avvisi persistenti sotto l'header (connessione, MCU muto, FSM in ERROR):
-   un messaggio per riga, restano finché la condizione non rientra. */
-.error-message {
-    margin-bottom: 16px;
-    padding: 8px 12px;
-    border-radius: 6px;
-    border-left: 4px solid var(--state-danger);
-    background: var(--state-danger-bg);
-    color: var(--state-danger);
-    font-size: 13px;
-    font-weight: 600;
-}
-.error-message > div + div { margin-top: 4px; }
-
-.pump-bar {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 16px;
-    flex-wrap: wrap;
-    align-items: center;
-}
-
-.pump-state {
-    font-family: 'Roboto Mono', monospace;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    margin-left: 4px;
-    color: var(--text-muted);
-}
-.pump-indicator.active .pump-state { color: var(--state-neutral); }
-
-.pump-indicator {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    min-height: 32px;
-    border-radius: 8px;
-    font-size: 11px;
-    font-family: 'Roboto Mono', monospace;
-    font-weight: 600;
-    letter-spacing: 0.3px;
-    color: var(--text-secondary);
-    background: var(--bg-card-glass);
-    border: 1px solid var(--border-card);
-    transition: all 0.3s ease;
-}
-
-.pump-indicator.active {
-    color: var(--text-primary);  /* --text-on-color spariva sul verde tenue del tema chiaro */
-    background: rgba(46, 204, 113, 0.2);
-    border-color: #2ecc71;
-}
-
-.pump-led {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-muted);
-    flex-shrink: 0;
-    transition: all 0.3s ease;
-}
-
-.pump-indicator.active .pump-led {
-    background: #2ecc71;
-    box-shadow: 0 0 4px rgba(46, 204, 113, 0.8);
-}
-
-.pump-info {
-    margin-left: auto;
-    color: var(--accent);
-    border-color: var(--accent);
-    background: var(--accent-glow);
-}
-
-.pump-info-icon {
-    font-size: 13px;
-}
-
-/* ================================================================
- *  KPI CARDS
- * ================================================================ */
-
-.kpi-row {
-    display: flex;
-    gap: 12px;
-    margin-bottom: 16px;
-    flex-wrap: wrap;
-}
-
-.kpi-card {
-    flex: 1;
-    min-width: 150px;
-    background: var(--bg-kpi);
-    border: 1px solid var(--border-card);
-    border-top: 3px solid var(--border-card);
-    border-radius: 10px;
-    padding: 14px 16px;
-    box-shadow: var(--shadow-glass);
-    transition: background-color 0.35s ease, border-color 0.35s ease;
-}
-
-.kpi-card-sm {
-    min-width: 120px;
-}
-
-.kpi-label {
-    font-size: 11px;
-    color: var(--text-secondary);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.8px;
-    margin-bottom: 6px;
-    font-family: 'Roboto Mono', monospace;
-    /* FIX 05 — altezza riservata a 2 righe: le baseline dei valori si allineano. */
-    min-height: 2.6em;
-    display: flex;
-    align-items: flex-end;
-}
-
-.kpi-value-row {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-}
-
-.kpi-value {
-    font-size: 24px;
-    font-weight: 700;
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-}
-
-.kpi-card-sm .kpi-value {
-    font-size: 18px;
-}
-
-.kpi-unit {
-    font-size: 12px;
-    color: var(--text-secondary);
-    font-family: 'Roboto Mono', monospace;
-}
-
-.kpi-trend {
-    font-size: 14px;
-    margin-left: 4px;
-}
-/* FIX 02 — la freccia indica solo la direzione (neutra); il giudizio
-   buono/cattivo lo porta il colore del valore quando esce dal range. */
-.trend-up,
-.trend-down,
-.trend-stable { color: var(--text-secondary); }
-
-.kpi-range {
-    font-size: 12px;
-    color: var(--text-secondary);
-    margin-top: 4px;
-    font-family: 'Roboto Mono', monospace;
-    letter-spacing: 0.3px;
-}
-
-/* Freschezza del valore: testo sempre presente, il colore rinforza soltanto */
-.kpi-age {
-    font-size: 11px;
-    color: var(--text-muted);
-    margin-top: 2px;
-    font-variant-numeric: tabular-nums;
-}
-.kpi-age.kpi-age-stale { color: var(--state-warn); font-weight: 600; }
-.kpi-card.kpi-stale .kpi-value,
-.kpi-card.kpi-stale .kpi-bool-pill { opacity: 0.45; }
-
-/* FIX 04 — stato binario (galleggiante): pill dedicata, niente valore gigante. */
-.kpi-card-bool .kpi-value-row { margin-top: 2px; }
-.kpi-bool-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    padding: 5px 12px;
-    border-radius: 6px;
-}
-.kpi-bool-ok  { color: var(--state-neutral); background: var(--state-neutral-bg); }
-.kpi-bool-low { color: var(--state-danger);  background: var(--state-danger-bg); }
-.kpi-bool-pill .pump-led { position: static; }
-.kpi-bool-ok  .pump-led { background: var(--state-neutral); box-shadow: 0 0 4px var(--state-neutral-bg); }
-.kpi-bool-low .pump-led { background: var(--state-danger);  box-shadow: 0 0 4px var(--state-danger-bg); }
-
-/* KPI alert state: out of range */
-.kpi-card.kpi-alert {
-    border-color: var(--state-danger) !important;
-    box-shadow: inset 0 0 0 1px var(--state-danger);
-    position: relative;
-}
-
-.kpi-card.kpi-alert::before {
-    content: "⚠";
-    position: absolute;
-    top: 8px;
-    right: 10px;
-    font-size: 13px;
-    color: var(--state-danger);
-    line-height: 1;
-}
-
-.kpi-card.kpi-alert .kpi-value {
-    color: var(--state-danger) !important;
-}
-
-/* ================================================================
- *  TABS
- * ================================================================ */
-
-.tabs {
-    /* Su desktop le tab stanno su una riga e vanno a capo se serve. Sotto i
-       768px si passa a scorrimento orizzontale (vedi media query): con i
-       target da 44px il wrap costava 3 righe = 132px di cromo sopra i dati. */
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    background: var(--bg-tabs);
-    border: 1px solid var(--border-tab);
-    border-radius: 10px;
-    padding: 3px;
-    margin-bottom: 16px;
-    transition: background-color 0.35s ease, border-color 0.35s ease;
-}
-
-.tab {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 16px;
-    height: 38px;
-    min-height: 38px;
-    background: transparent;
-    border: none;
-    border-radius: 7px;
-    color: var(--text-secondary);
-    font-family: "Open Sans", sans-serif;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.2s ease;
+/* Scelta unica: pulsanti uniti, quello attivo pieno */
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--edge); border-radius: 4px; overflow: hidden; }
+.seg button {
+    min-height: 32px; padding: 4px 12px; border: 0; background: transparent; cursor: pointer; font-weight: 600;
     white-space: nowrap;
 }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button:hover { background: var(--raised); }
+.seg [aria-pressed="true"], .hours [aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.seg button:focus-visible { outline-offset: -3px; }
+.seg [aria-pressed="true"]:focus-visible { outline-color: var(--on-accent); }
 
-.tab:hover {
-    color: var(--text-primary);
-    background: var(--bg-tab-active);
+input[type="number"], select {
+    min-height: 34px; padding: 4px 8px; border: 1px solid var(--edge); border-radius: 4px; background: var(--panel);
+}
+input[type="number"] { width: 104px; font-family: 'Roboto Mono', monospace; text-align: right; }
+input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+input[type="range"] { accent-color: var(--accent); }
+
+.field { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
+.field label, .field > span { flex: 1; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px 32px; }
+.check { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; }
+.inline { display: inline-flex; align-items: center; gap: 8px; }
+
+/* ---------- Navigazione ---------- */
+
+.nav { display: flex; align-items: center; gap: 20px; min-height: 48px; }
+.brand { font-weight: 700; }
+.nav-items { display: flex; align-self: stretch; }
+.nav-items button {
+    padding: 0 14px; border: 0; background: none; font-weight: 600; color: var(--text-2); cursor: pointer;
+    box-shadow: inset 0 0 0 transparent;
+}
+.nav-items button::first-letter { text-transform: uppercase; }
+.nav-items button:hover { color: var(--text); }
+.nav-items [aria-current] { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.nav-items button:focus-visible { outline-offset: -4px; }
+.nav-side { display: flex; align-items: center; gap: 16px; margin-left: auto; white-space: nowrap; }
+.health { color: var(--text-2); }
+.health.bad { color: var(--danger); font-weight: 700; }
+
+/* ---------- Stato e comandi ---------- */
+
+.deck {
+    position: sticky; top: 0; z-index: 5;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px;
+    padding: 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+}
+.deck-top { display: contents; }
+.btn-stop { order: 1; }
+.phases { order: 2; }
+.state { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+.state-name { font-size: 22px; font-weight: 700; line-height: 1.2; }
+.state-text { font-size: 15px; font-variant-numeric: tabular-nums; }
+.state:not([data-state="IDLE"]):not([data-state="ERROR"]) .state-name { color: var(--q); }
+.state[data-state="ERROR"] .state-name { color: var(--danger); }
+.starts { display: flex; gap: 8px; }
+
+.phases { grid-column: 1 / -1; display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.phases li {
+    position: relative; flex: 1; display: flex; justify-content: space-between; gap: 8px;
+    padding: 4px 10px; border-radius: 3px; background: var(--raised); color: var(--text-2); font-size: 13px; overflow: hidden;
+}
+.phases [aria-current] { color: var(--text); font-weight: 700; box-shadow: inset 0 0 0 1px var(--q); }
+.phases [aria-current]::after {
+    content: ''; position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: var(--q);
+    transform: scaleX(var(--done, 0)); transform-origin: left;
 }
 
-.tab.active {
-    background: var(--bg-tab-active);
-    color: var(--accent);
-    font-weight: 700;
-    border: 1px solid var(--border-tab);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+.alerts { margin-top: 8px; border-radius: 6px; background: var(--danger-bg); border: 1px solid var(--danger); }
+.alerts div { padding: 8px 16px; font-weight: 600; }
+.alerts div + div { border-top: 1px solid var(--danger); }
+
+.dose-panel {
+    display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 8px 32px;
+    margin-top: 8px; padding: 10px 16px; background: var(--panel); border: 1px solid var(--accent); border-radius: 6px;
 }
+.dose-dur { display: flex; align-items: center; gap: 10px; }
+.dose-dur output { width: 5ch; font-family: 'Roboto Mono', monospace; }
+.dose-choice { display: flex; align-items: center; gap: 12px; }
+.dose-choice .btn { flex: none; }
+.dose-feedback { grid-column: 1 / -1; }
+.dose-feedback:empty { display: none; }
 
-.tab-with-circle {
-    gap: 8px;
+/* ---------- Pagine ---------- */
+
+.view { margin-top: 12px; }
+.panel { padding: 14px 16px; background: var(--panel); min-width: 0; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 8px; }
+.panel-head h2 { margin-right: auto; }
+.panel > h2 { margin-bottom: 8px; }
+.panel > .btn { margin-top: 10px; }
+
+/* Una lastra sola: i pannelli sono divisi da filetti, non da spazio */
+.console, .sheet { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.console { grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: auto 1fr; }
+.side { grid-column: 2; grid-row: 1 / 3; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.plant { flex: 1; }
+.log { grid-column: 1; }
+.sheet { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sheet .full { grid-column: 1 / -1; }
+.sheet + .sheet { margin-top: 12px; }
+.sheet-title { margin: 20px 0 8px; font-size: 16px; }
+.strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 6px; }
+.strip > h2, .panel.strip > .btn { margin: 0; }
+
+.rows { margin: 8px 0 0; }
+.rows > div { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; border-top: 1px solid var(--line); }
+.rows dt { color: var(--text-2); }
+.rows dd { margin: 0; text-align: right; }
+.rows.two { display: grid; grid-template-columns: repeat(2, 1fr); column-gap: 32px; margin-bottom: 10px; }
+
+details { margin-top: 10px; }
+summary { min-height: 28px; color: var(--accent); font-weight: 600; cursor: pointer; }
+.notes:not(:empty) { margin-bottom: 12px; }
+
+/* Etichetta di stato: forma e parola, il colore conferma */
+.badge { padding: 2px 8px; border: 1px solid currentColor; border-radius: 3px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+
+/* Il motivo per cui l'impianto non fa qualcosa */
+.why { max-width: 75ch; }
+.why + .why { margin-top: 4px; }
+
+/* ---------- Segnali ---------- */
+
+.readout { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0 0 6px; min-height: 42px; }
+.readout dt { color: var(--text-2); font-size: 12px; line-height: 1.3; }
+.readout dd { margin: 0; font-size: 15px; font-weight: 600; }
+.signals-box { position: relative; height: clamp(420px, 58vh, 620px); }
+.signals-box canvas { cursor: crosshair; touch-action: pan-y; }
+.scatter-box { position: relative; height: 240px; }
+
+/* ---------- Regolatori ---------- */
+
+.reg-read { display: flex; align-items: baseline; gap: 8px; }
+.reg-read b { color: var(--q); font-size: 30px; font-weight: 600; line-height: 1.1; }
+.reg-target { margin-left: auto; color: var(--text-2); }
+.stale .reg-read b { color: var(--text-2); text-decoration: line-through; text-decoration-thickness: 1px; }
+
+.scale { position: relative; height: 34px; margin: 8px 0 4px; }
+.scale::before { content: ''; position: absolute; inset: 7px 0 auto; height: 4px; background: var(--raised); }
+.scale i { position: absolute; }
+.scale-band { left: 25%; width: 50%; top: 3px; height: 12px; background: color-mix(in srgb, var(--q) 22%, transparent); box-shadow: inset 1px 0 0 var(--q), inset -1px 0 0 var(--q); }
+.scale-target { top: 3px; width: 1px; height: 12px; background: var(--q); }
+.scale-mark { top: 0; width: 5px; height: 18px; margin-left: -2px; border-radius: 1px; background: var(--text); }
+.scale span { position: absolute; top: 18px; transform: translateX(-50%); font: 12px 'Roboto Mono', monospace; color: var(--text-2); }
+.scale-min { left: 25%; }
+.scale-max { left: 75%; }
+
+/* ---------- Tabelle ---------- */
+
+.table-scroll { overflow: auto; }
+.log-scroll { height: 300px; }
+.tall { max-height: 520px; }
+.data-table { width: 100%; border-collapse: collapse; }
+.data-table th { position: sticky; top: 0; padding: 6px 12px 6px 0; background: var(--panel); color: var(--text-2); font-size: 13px; font-weight: 600; text-align: left; box-shadow: inset 0 -1px 0 var(--edge); white-space: nowrap; }
+.data-table td { padding: 5px 12px 5px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.data-table td:not(:last-child) { white-space: nowrap; }
+.data-table .num { text-align: right; padding-right: 24px; }
+.data-table .empty { padding: 20px 0; color: var(--text-2); white-space: normal; }
+.link { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline var(--edge); text-underline-offset: 3px; font-family: 'Roboto Mono', monospace; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+
+/* ---------- Liquidi, taratura, configurazione ---------- */
+
+.tank-read { display: flex; align-items: baseline; gap: 12px; }
+.tank-read b { font-size: 24px; font-weight: 600; }
+.tank { height: 8px; margin: 8px 0 12px; background: var(--raised); border-radius: 2px; overflow: hidden; }
+.tank-fill { height: 100%; background: var(--q); }
+.tank-fill.warn { background: var(--warn); }
+.tank-fill.bad { background: var(--danger); }
+.calib { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.hint + .btns { margin: 10px 0 6px; }
+
+.hours { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; margin-top: 8px; }
+.hours button { min-height: 38px; padding: 0; border: 1px solid var(--edge); border-radius: 4px; background: transparent; font-family: 'Roboto Mono', monospace; cursor: pointer; }
+.hours button:hover { border-color: var(--accent); }
+
+#test-durations { margin: 8px 0; }
+.ptest { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 16px; padding: 5px 0; border-top: 1px solid var(--line); }
+.export { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+
+.toast {
+    position: fixed; left: 50%; bottom: 24px; z-index: 20; max-width: min(90vw, 560px); padding: 10px 18px;
+    border-radius: 4px; background: var(--text); color: var(--bg); font-weight: 600;
+    opacity: 0; visibility: hidden; transform: translateX(-50%); transition: opacity 0.2s ease-out, visibility 0.2s;
 }
+.toast.show { opacity: 1; visibility: visible; }
+.toast.bad { background: var(--danger-bg); color: var(--text); border: 1px solid var(--danger); }
 
-.tab-graph { display: none; }  /* voce solo telefono */
+/* ---------- Schermi medi ---------- */
 
-/* FIX 10 \u2014 separa gli intervalli temporali dalle viste funzionali. */
-.tabs-divider {
-    width: 1px;
-    align-self: stretch;
-    margin: 2px 6px;
-    background: var(--border-tab);
+.phone-only { display: none; }
+
+@media (max-width: 1100px) {
+    .console { grid-template-columns: minmax(0, 1fr) 300px; }
+    .deck { grid-template-columns: minmax(0, 1fr) auto; }
+    .state { grid-column: 1 / -1; }
 }
-
-#live-circle {
-    display: flex;
-    width: 8px;
-    height: 8px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    background: #e74c3c;
-    box-shadow: 0 0 4px rgba(231, 76, 60, 0.5);
-}
-
-#live-circle.flash {
-    background: #e74c3c;
-}
-
-.tab-content {
-    display: none;
-    gap: 16px;
-    flex-wrap: wrap;
-}
-
-.tab-content.active {
-    display: flex;
-}
-
-/* ================================================================
- *  CHART CONTAINERS (glass)
- * ================================================================ */
-
-.main-content {
-    gap: 16px;
-    align-items: flex-start;
-    justify-content: center;
-}
-
-.container {
-    display: flex;
-    width: 550px;
-    min-width: 280px;
-    padding: 16px;
-    flex-direction: column;
-    justify-content: center;
-    gap: 12px;
-    border-radius: 12px;
-    background: var(--bg-card-glass);
-    border: 1px solid var(--border-card);
-    box-shadow: var(--shadow-glass);
-    position: relative;
-    transition: background-color 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease;
-}
-
-.container:hover {
-    box-shadow: var(--shadow-card);
-}
-
-.top-row {
-    display: flex;
-    gap: 16px;
-    justify-content: center;
-    width: 100%;
-}
-
-.top-row .container {
-    width: calc(50% - 8px);
-    min-width: 280px;
-    max-width: 640px;
-}
-
-/* Il canvas vive in un box ad altezza fissa: Chart.js gira con
-   maintainAspectRatio:false e riempie questo box, così l'altezza è una
-   scelta di CSS per breakpoint invece del rapporto 2:1 di default
-   (che su telefono dava grafici alti 162px, ~100 di etichette ruotate).
-   position:relative è il requisito di Chart.js per leggere la taglia. */
-.chart-box {
-    position: relative;
-    width: 100%;
-    height: 260px;
-}
-
-.derived-container .chart-box { height: 200px; }
-
-/* FIX 06 — griglia esplicita a colonne uguali: niente grafico orfano. */
-.derived-row {
-    flex: 1 1 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    align-items: stretch;
-    margin-top: 4px;
-}
-
-.derived-row .derived-container {
-    min-width: 0;
-    max-width: none;
-    width: 100%;
-}
-
-.graph-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 1px;
-    padding-bottom: 8px;
-}
-
-/* Legenda dei marcatori eventi (pH/EC): il glifo ripete il tratteggio della linea */
-.chart-legend {
-    margin-left: auto;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    font-size: 11px;
-    font-weight: 400;
-    letter-spacing: 0;
-    color: var(--text-muted);
-}
-.chart-legend-item { white-space: nowrap; }
-
-/* ================================================================
- *  NO-DATA & SPINNER
- * ================================================================ */
-
-.nodata-container {
-    position: absolute;
-    top: 48px;
-    left: 0;
-    width: 100%;
-    height: calc(100% - 48px);
-    background: var(--nodata-bg);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    z-index: 2;
-    border-radius: 0 0 12px 12px;
-}
-
-.nodata-img {
-    width: 48px;
-    height: 48px;
-    margin-bottom: 8px;
-    opacity: 0.4;
-}
-
-.no-data {
-    font-size: 12px;
-    color: var(--text-muted);
-}
-
-.chart-spinner {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-spinner);
-    z-index: 5;
-    border-radius: 12px;
-}
-
-.chart-spinner::after {
-    content: '';
-    width: 28px;
-    height: 28px;
-    border: 3px solid var(--border-card);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-}
-
-@keyframes spin {
-    to { transform: rotate(360deg); }
+@media (max-width: 860px) {
+    .console, .sheet { grid-template-columns: minmax(0, 1fr); }
+    .side, .log { grid-column: 1; grid-row: auto; }
+    .health { display: none; }
+    .health.bad { display: inline; }
+    .dose-panel { grid-template-columns: 1fr; }
 }
 
 /* ================================================================
- *  DOSAGGI TABLES
+ *  TELEFONO: stato e Ferma tutto fissi in alto, pagine fisse in basso.
+ *  Stesso ordine di lettura: regolatori, segnali, registro.
  * ================================================================ */
 
-.dosaggi-kpi-row {
-    display: flex;
-    gap: 12px;
-    width: 100%;
-    flex-wrap: wrap;
-    margin-bottom: 4px;
-}
-
-.dosaggi-table-container {
-    width: 100%;
-    max-width: 100%;
-    min-width: unset;
-}
-
-.table-scroll {
-    overflow-x: auto;
-    width: 100%;
-}
-
-.data-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-    font-family: 'Roboto Mono', monospace;
-}
-
-.data-table th {
-    text-align: left;
-    padding: 8px 10px;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.8px;
-    color: var(--text-muted);
-    border-bottom: 1px solid var(--border-card);
-    white-space: nowrap;
-}
-
-.data-table td {
-    padding: 8px 10px;
-    color: var(--text-primary);
-    border-bottom: 1px solid var(--border-card);
-    white-space: nowrap;
-}
-
-.data-table tbody tr:nth-child(even) {
-    background: var(--table-stripe);
-}
-
-.data-table tbody tr:hover {
-    background: var(--table-hover);
-}
-
-.delta-neg { color: var(--state-neutral); }
-.delta-pos { color: var(--state-danger); }
-
-/* Badges */
-.badge {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-}
-
-.badge-ok     { background: var(--state-neutral-bg); color: var(--state-neutral); }
-.badge-warn   { background: var(--state-warn-bg);    color: var(--state-warn);    }
-.badge-err    { background: var(--state-danger-bg);  color: var(--state-danger);  }
-.badge-manual { background: var(--accent-glow);      color: var(--accent); margin-left: 4px; }
-
-.state-badge {
-    display: inline-block;
-    padding: 2px 10px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    color: var(--text-secondary);
-    background: var(--bg-input);
-}
-
-/* State-badge variants reuse the semantic state tokens so the same
-   meaning carries the same color/shape across header chips, history
-   tables, and any future status surface. */
-.state-badge.state-IDLE,
-.state-badge.state-DRAINING,
-.state-badge.state-IRRIGATING,
-.state-badge.state-RECIRCULATING,
-.state-badge.state-REFILLING,
-.state-badge.state-DOSING,
-.state-badge.state-MIXING,
-.state-badge.state-ERROR { font-weight: 700; }
-
-.state-badge.state-IDLE          { color: var(--state-neutral); background: var(--state-neutral-bg); }
-.state-badge.state-IRRIGATING,
-.state-badge.state-RECIRCULATING,
-.state-badge.state-REFILLING,
-.state-badge.state-DOSING,
-.state-badge.state-MIXING        { color: var(--state-accent);  background: var(--state-accent-bg);  }
-.state-badge.state-DRAINING      { color: var(--state-warn);    background: var(--state-warn-bg);    }
-.state-badge.state-ERROR         { color: var(--bg-body); background: var(--state-danger);     }
-
-.state-badge.refill-ph_down      { color: var(--state-warn);    background: var(--state-warn-bg);    }
-.state-badge.refill-nutrients    { color: var(--state-neutral); background: var(--state-neutral-bg); }
-
-/* Pagination */
-.pagination {
-    display: flex;
-    gap: 4px;
-    justify-content: center;
-    align-items: center;
-    flex-wrap: wrap;
-    margin-top: 10px;
-}
-
-.page-ellipsis {
-    color: var(--text-secondary);
-    padding: 0 2px;
-    font-size: 11px;
-    user-select: none;
-}
-
-.btn-page {
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    border: 1px solid var(--border-card);
-    padding: 4px 10px;
-    font-size: 11px;
-    border-radius: 4px;
-    cursor: pointer;
-    transition: all 0.2s;
-}
-
-.btn-page:hover, .btn-page.active {
-    background: var(--accent-glow);
-    color: var(--accent);
-    border-color: var(--accent);
-}
-
-/* ================================================================
- *  MANUAL DOSING PANEL
- * ================================================================ */
-
-.manual-dose-panel {
-    border-top: 3px solid #e67e22;
-}
-
-.dose-sensor-row {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 16px;
-}
-
-.dose-sensor-item {
-    flex: 1;
-    min-width: 100px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 8px 12px;
-    background: var(--bg-card-glass);
-    border: 1px solid var(--border-card);
-    border-radius: 8px;
-}
-
-.dose-sensor-label {
-    font-size: 10px;
-    color: var(--text-muted);
-    font-family: 'Roboto Mono', monospace;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-}
-
-.dose-sensor-value {
-    font-size: 18px;
-    font-weight: 700;
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-}
-
-.dose-sensor-value.dose-ok   { color: var(--state-neutral); }
-.dose-sensor-value.dose-low  { color: var(--state-danger); }
-.dose-sensor-value.dose-high { color: var(--state-danger); }
-.dose-sensor-value.dose-warn { color: var(--state-warn); }
-
-.dose-sensor-range {
-    font-size: 10px;
-    color: var(--text-muted);
-    font-family: 'Roboto Mono', monospace;
-}
-
-.manual-dose-controls {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-    flex-wrap: wrap;
-}
-
-.dose-control-group {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-
-.dose-control-label {
-    font-size: 12px;
-    color: var(--text-secondary);
-    font-family: 'Open Sans', sans-serif;
-    font-weight: 600;
-    white-space: nowrap;
-}
-
-.dose-control-group input[type="range"] {
-    width: 120px;
-    accent-color: var(--accent);
-    cursor: pointer;
-}
-
-.dose-duration-value {
-    font-size: 14px;
-    font-weight: 700;
-    color: var(--accent);
-    font-family: 'Roboto Mono', monospace;
-    min-width: 32px;
-}
-
-.dose-buttons {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.refill-buttons {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 8px 0;
-}
-
-.export-range-row {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    align-items: center;
-    margin-bottom: 10px;
-}
-.export-label {
-    color: var(--text-muted);
-    min-width: 90px;
-    font-size: 13px;
-}
-.btn-range, .btn-aggr, .btn-test-dur, .btn-pump-test {
-    background: transparent;
-    border: 1px solid var(--border-card);
-    color: var(--text-primary);
-    padding: 6px 12px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-size: 12px;
-    font-family: inherit;
-    transition: background 0.15s, border-color 0.15s;
-}
-.btn-range:hover, .btn-aggr:hover, .btn-test-dur:hover, .btn-pump-test:hover:not(:disabled) {
-    background: var(--accent-glow);
-    border-color: var(--accent);
-}
-.btn-range.active, .btn-aggr.active, .btn-test-dur.active {
-    background: var(--accent);
-    color: var(--bg-body);   /* scuro sul turchese acceso del tema scuro */
-    border-color: var(--accent);
-}
-.export-hint {
-    color: var(--text-muted);
-    font-size: 11px;
-    margin-top: 6px;
-    margin-bottom: 0;
-}
-
-.btn-dose {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: none;
-    border-radius: 8px;
-    padding: 10px 18px;
-    font-family: 'Open Sans', sans-serif;
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-    color: var(--text-on-color);
-    letter-spacing: 0.5px;
-    transition: all 0.2s ease;
-    outline: none;
-}
-
-.btn-dose:active { transform: translateY(1px); }
-
-.btn-dose:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-    transform: none;
-}
-
-/* Default per i .btn-dose SENZA modificatore colore (-ph/-ec): i pulsanti
-   utility come i pump-test 5/10/30s e "Registra rabbocco". Senza questa
-   regola ereditavano lo sfondo grigio di default del browser con testo
-   bianco (--text-on-color): illeggibile. Stile outline volutamente quieto:
-   sono azioni di calibrazione, non devono competere coi pulsanti di
-   dosaggio primari (arancio/verde). */
-.btn-dose:not(.btn-dose-ph):not(.btn-dose-ec) {
-    background: var(--bg-input);
-    color: var(--accent);
-    box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.btn-dose:not(.btn-dose-ph):not(.btn-dose-ec):hover:not(:disabled) {
-    background: var(--accent-glow);
-}
-
-.btn-dose-ph {
-    background: #ac5b13;
-}
-
-.btn-dose-ph:hover:not(:disabled) {
-    background: #8f4a0e;
-    box-shadow: 0 2px 12px rgba(230, 126, 34, 0.4);
-}
-
-.btn-dose-ec {
-    background: #1d8147;
-}
-
-.btn-dose-ec:hover:not(:disabled) {
-    background: #176a3a;
-    box-shadow: 0 2px 12px rgba(39, 174, 96, 0.4);
-}
-
-.btn-dose.dosing-active {
-    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.5);
-}
-
-.dose-btn-icon {
-    font-size: 16px;
-}
-
-/* Feedback bar */
-.dose-gate-hint {
-    margin-top: 10px;
-    padding: 8px 12px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-family: 'Roboto Mono', monospace;
-    color: var(--text-secondary);
-    background: var(--bg-input);
-    border: 1px solid var(--border-card);
-}
-
-.dose-feedback {
-    margin-top: 12px;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-family: 'Roboto Mono', monospace;
-    font-weight: 600;
-    transition: all 0.3s ease;
-}
-
-.dose-feedback-pending {
-    background: var(--state-warn-bg);
-    color: var(--state-warn);
-    border: 1px solid var(--state-warn);
-}
-
-.dose-feedback-ok {
-    background: var(--state-neutral-bg);
-    color: var(--state-neutral);
-    border: 1px solid var(--state-neutral);
-}
-
-.dose-feedback-err {
-    background: var(--state-danger-bg);
-    color: var(--state-danger);
-    border: 1px solid var(--state-danger);
-}
-
-/* ================================================================
- *  LIQUIDI SECTION (Fase 1)
- * ================================================================ */
-
-.liquids-section .graph-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 12px;
-}
-
-.liquids-hint {
-    font-size: 12px;
-    color: var(--text-muted);
-    font-weight: 400;
-}
-
-.liquids-cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
-    gap: 16px;
-    margin-top: 12px;
-}
-
-.liquids-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border-card);
-    border-radius: 10px;
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.liquids-card-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-}
-
-.liquids-card-title {
-    font-weight: 600;
-    font-size: 15px;
-    color: var(--text-primary);
-}
-
-.liquids-card-pump {
-    font-family: 'Roboto Mono', monospace;
-    font-size: 11px;
-    color: var(--text-muted);
-}
-
-.liquids-card-product {
-    font-size: 12px;
-    color: var(--text-secondary);
-    font-style: italic;
-}
-
-.liquids-level-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.liquids-level-bar {
-    height: 14px;
-    background: var(--bg-input);
-    border: 1px solid var(--border-card);
-    border-radius: 8px;
-    overflow: hidden;
-    position: relative;
-}
-
-.liquids-level-fill {
-    height: 100%;
-    transition: width 0.4s ease, background 0.3s ease;
-    border-radius: 7px 0 0 7px;
-}
-
-.liquids-bar-ok       { background: linear-gradient(90deg, #2ecc71, #27ae60); }
-.liquids-bar-warn     { background: linear-gradient(90deg, #f1c40f, #e67e22); }
-.liquids-bar-critical { background: linear-gradient(90deg, #e74c3c, #c0392b); }
-
-.liquids-level-text {
-    display: flex;
-    justify-content: space-between;
-    font-family: 'Roboto Mono', monospace;
-    font-size: 12px;
-}
-
-.liquids-level-pct {
-    font-weight: 700;
-    color: var(--text-primary);
-}
-
-.liquids-level-ml {
-    color: var(--text-muted);
-}
-
-.liquids-info-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
-}
-
-.liquids-info-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-}
-
-.liquids-info-k {
-    color: var(--text-secondary);
-}
-
-.liquids-info-v {
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-    text-align: right;
-}
-
-.badge-theo { background: var(--state-accent-bg); color: var(--state-accent); border: 1px solid var(--state-accent); }
-.badge-meas { background: var(--state-neutral-bg); color: var(--state-neutral); border: 1px solid var(--state-neutral); }
-.badge-emp  { background: var(--state-warn-bg); color: var(--state-warn); border: 1px solid var(--state-warn); }
-
-.liquids-info-v .badge {
-    margin-left: 6px;
-    font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 4px;
-}
-
-.liquids-config {
-    margin-top: 4px;
-    border-top: 1px dashed var(--border-card);
-    padding-top: 8px;
-}
-
-.liquids-config summary {
-    cursor: pointer;
-    font-size: 12px;
-    color: var(--accent);
-    font-weight: 600;
-}
-
-.liquids-config-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 8px;
-    margin-top: 8px;
-}
-
-.liquids-config-grid label {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    font-size: 11px;
-    color: var(--text-muted);
-}
-
-.liquids-config-grid input,
-.liquids-config-grid select {
-    background: var(--bg-input);
-    border: 1px solid var(--border-card);
-    border-radius: 6px;
-    padding: 6px 8px;
-    font-size: 12px;
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-}
-
-.liquids-config-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 10px;
-    flex-wrap: wrap;
-}
-
-.liquids-tests {
-    margin-top: 4px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    font-size: 12px;
-    padding-top: 8px;
-    border-top: 1px dashed var(--border-card);
-}
-
-.liquids-tests-label {
-    color: var(--text-secondary);
-    margin-right: 4px;
-}
-
-.liquids-btn-test {
-    padding: 4px 10px;
-    font-size: 11px;
-    border-radius: 6px;
-}
-
-.liquids-btn-sm {
-    padding: 6px 12px;
-    font-size: 12px;
-    border-radius: 6px;
-}
-
-.liquids-test-status {
-    font-size: 11px;
-    width: 100%;
-    margin-top: 4px;
-    color: var(--text-muted);
-}
-
-.liquids-test-status.pending { color: var(--state-warn); }
-.liquids-test-status.ok      { color: var(--state-neutral); }
-.liquids-test-status.err     { color: var(--state-danger); }
-
-.liquids-calib {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 6px;
-    flex-wrap: wrap;
-    font-size: 12px;
-}
-
-.liquids-calib input {
-    background: var(--bg-input);
-    border: 1px solid var(--border-card);
-    border-radius: 6px;
-    padding: 6px 8px;
-    width: 90px;
-    font-family: 'Roboto Mono', monospace;
-    font-size: 12px;
-    color: var(--text-primary);
-}
-
-.liquids-tank-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-top: 14px;
-    padding-top: 10px;
-    border-top: 1px dashed var(--border-card);
-    font-size: 12px;
-}
-
-.liquids-tank-label {
-    color: var(--text-secondary);
-}
-
-.liquids-input-sm {
-    background: var(--bg-input);
-    border: 1px solid var(--border-card);
-    border-radius: 6px;
-    padding: 6px 8px;
-    width: 90px;
-    font-family: 'Roboto Mono', monospace;
-    font-size: 12px;
-    color: var(--text-primary);
-}
-
-.liquids-tank-hint {
-    color: var(--text-muted);
-    font-size: 11px;
-}
-
-.liquids-empty {
-    text-align: center;
-    color: var(--text-muted);
-    padding: 16px;
-    font-size: 12px;
-}
-
-/* ================================================================
- *  PID SECTION (Fase 2)
- * ================================================================ */
-
-.pid-section .graph-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 12px;
-}
-
-.pid-header-status {
-    display: flex;
-    gap: 6px;
-}
-
-.pid-master-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px;
-    padding: 10px 0 6px 0;
-    border-bottom: 1px solid var(--border-card);
-}
-
-.pid-master-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    cursor: pointer;
-    user-select: none;
-}
-
-.pid-master-toggle input[type="checkbox"] {
-    transform: scale(1.1);
-    cursor: pointer;
-}
-
-.pid-cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
-    gap: 16px;
-    margin-top: 12px;
-}
-
-.pid-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border-card);
-    border-radius: 10px;
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.pid-card-header {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    border-bottom: 1px solid var(--border-card);
-    padding-bottom: 8px;
-}
-
-.pid-card-title {
-    font-weight: 600;
-    font-size: 14px;
-}
-
-.pid-card-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px 14px;
-    font-size: 12px;
-}
-
-.pid-info-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 8px;
-    color: var(--text-muted);
-}
-
-.pid-info-row b {
-    color: var(--text-primary);
-    font-variant-numeric: tabular-nums;
-}
-
-.pid-params {
-    border-top: 1px dashed var(--border-card);
-    padding-top: 8px;
-}
-
-.pid-params summary {
-    cursor: pointer;
-    font-size: 12px;
-    color: var(--text-muted);
-}
-
-.pid-params-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 6px 10px;
-    margin: 8px 0;
-}
-
-.pid-params-grid label {
-    display: flex;
-    flex-direction: column;
-    font-size: 11px;
-    color: var(--text-muted);
-    gap: 2px;
-}
-
-.pid-params-grid input {
-    background: var(--bg-input, rgba(255,255,255,0.05));
-    border: 1px solid var(--border-card);
-    border-radius: 4px;
-    padding: 4px 6px;
-    color: inherit;
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-}
-
-.pid-effective {
-    font-size: 11px;
-    color: var(--text-muted);
-    font-style: italic;
-}
-
-/* ================================================================
- *  CONSUMPTION SECTION (Fase 2)
- * ================================================================ */
-
-.consumption-alerts {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 6px 0 12px 0;
-}
-
-.consumption-alert {
-    border-radius: 6px;
-    padding: 8px 12px;
-    font-size: 13px;
-    border: 1px solid transparent;
-    animation: alertFadeIn 0.25s ease-out;
-}
-
-@keyframes alertFadeIn {
-    from { opacity: 0; transform: translateY(-3px); }
-    to   { opacity: 1; transform: none; }
-}
-
-.consumption-alert-warn {
-    background: var(--state-warn-bg);
-    border-color: var(--state-warn);
-    color: var(--state-warn);
-}
-
-.consumption-alert-err {
-    background: var(--state-danger-bg);
-    border-color: var(--state-danger);
-    color: var(--state-danger);
-}
-
-.consumption-charts {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
-    gap: 16px;
-}
-
-.consumption-chart-wrap {
-    background: var(--bg-card);
-    border: 1px solid var(--border-card);
-    border-radius: 10px;
-    padding: 10px 12px 14px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    height: 280px;
-}
-
-.consumption-chart-wrap canvas {
-    flex: 1;
-    min-height: 0;
-}
-
-.consumption-chart-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-muted);
-}
-
-/* ================================================================
- *  SETTINGS TAB
- * ================================================================ */
-
-.settings-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 16px;
-    width: 100%;
-    align-items: stretch;
-    margin-top: 16px;
-}
-
-.settings-section {
-    background: var(--bg-card-glass);
-    border: 1px solid var(--border-card);
-    border-radius: 12px;
-    padding: 14px 16px;
-    border-left: 3px solid var(--accent);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    min-height: 260px;
-}
-
-.settings-section h3 {
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--accent);
-    letter-spacing: 1px;
-    margin: 0 0 12px 0;
-    text-transform: uppercase;
-}
-
-.setting-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 10px;
-}
-
-.setting-row label {
-    font-size: 12px;
-    color: var(--text-secondary);
-    font-family: 'Open Sans', sans-serif;
-    font-weight: 600;
-    white-space: nowrap;
-}
-
-.setting-row input {
-    width: 80px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border-card);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    text-align: right;
-    outline: none;
-    transition: border-color 0.2s;
-}
-
-.setting-row input:focus {
-    border-color: var(--accent);
-}
-
-.btn-save {
-    background: var(--accent);
-    color: var(--bg-body);   /* scuro sul turchese acceso del tema scuro */
-    border: none;
-    border-radius: 6px;
-    padding: 8px 20px;
-    font-family: 'Open Sans', sans-serif;
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: all 0.2s;
-    letter-spacing: 0.5px;
-    margin-top: 8px;
-}
-
-.btn-save:hover {
-    opacity: 0.85;
-}
-
-.btn-save:active {
-    transform: translateY(1px);
-}
-
-/* System info grid */
-.sysinfo-grid {
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 12px;
-    width: 100%;
-}
-
-.sysinfo-item {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 10px 12px;
-    background: var(--bg-card-glass);
-    border: 1px solid var(--border-card);
-    border-radius: 8px;
-    box-shadow: var(--shadow-glass);
-}
-
-.sysinfo-label {
-    font-size: 10px;
-    color: var(--text-muted);
-    font-family: 'Roboto Mono', monospace;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-}
-
-.sysinfo-value {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--text-primary);
-    font-family: 'Roboto Mono', monospace;
-}
-.sysinfo-conn { color: var(--state-neutral); font-weight: 700; }
-.sysinfo-conn.sysinfo-conn-bad { color: var(--state-danger); }
-
-/* Battery card (System tab) */
-.battery-conn {
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    padding: 2px 8px;
-    border-radius: 4px;
-    margin-left: 8px;
-    vertical-align: middle;
-}
-.battery-conn.on  { color: var(--state-neutral); background: var(--state-neutral-bg); }
-.battery-conn.off { color: var(--state-warn);    background: var(--state-warn-bg);    }
-.battery-soc-wrap {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 10px 0 14px;
-}
-.battery-soc-bar {
-    flex: 1;
-    height: 16px;
-    background: var(--bg-input);
-    border: 1px solid var(--border-card);
-    border-radius: 4px;
-    overflow: hidden;
-}
-.battery-soc-fill {
-    height: 100%;
-    width: 0;
-    background: var(--state-neutral);
-    transition: width 0.4s ease;
-}
-.battery-soc-fill.mid { background: var(--state-warn); }
-.battery-soc-fill.low { background: var(--state-danger); }
-.battery-soc-label {
-    font-family: 'Roboto Mono', monospace;
-    font-weight: 700;
-    font-size: 16px;
-    min-width: 48px;
-    text-align: right;
-    color: var(--text-primary);
-}
-.battery-grid { margin-top: 4px; }
-
-/* Schedule hours visualization */
-.schedule-hours {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    margin-top: 8px;
-}
-
-.hour-chip {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 28px;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 700;
-    font-family: 'Roboto Mono', monospace;
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    border: 1px solid var(--border-card);
-    cursor: pointer;
-    user-select: none;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-.hour-chip:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-}
-.hour-chip.hour-active {
-    background: var(--accent-glow);
-    color: var(--accent);
-    border-color: var(--accent);
-}
-.hour-chip.hour-active:hover {
-    background: rgba(0,188,212,0.25);
-}
-
-/* ================================================================
- *  RESPONSIVE
- * ================================================================ */
-
-@media (max-width: 1200px) {
-    .header {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 14px 24px;
+@media (max-width: 600px), (orientation: landscape) and (max-height: 480px) {
+    body { font-size: 15px; }
+    .app { padding: 0 0 calc(64px + env(safe-area-inset-bottom)); }
+    .wide-only { display: none; }
+    .phone-only { display: revert; }
+
+    .nav { min-height: 40px; padding: env(safe-area-inset-top) 12px 0; }
+    .nav-items {
+        position: fixed; inset: auto 0 0; z-index: 10; background: var(--panel); border-top: 1px solid var(--line);
+        padding-bottom: env(safe-area-inset-bottom);
     }
-    /* Brand + ora su una riga propria in cima */
-    .header-left {
-        flex: 1 1 100%;
-        flex-direction: row;
-        align-items: baseline;
-        gap: 10px;
+    .nav-items button { flex: 1; min-height: 56px; padding: 0 2px; font-size: 14px; }
+    .nav-items [aria-current] { box-shadow: inset 0 3px 0 var(--accent); }
+    .nav-side { gap: 12px; }
+
+    /* Resta fissa solo la prima riga; comandi e fasi scorrono con la pagina */
+    .deck { display: contents; }
+    .deck-top {
+        position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;
+        padding: 8px 12px; background: var(--panel); border-block: 1px solid var(--line);
     }
-    /* Stato + timer e i pulsanti sulla stessa riga */
-    .header-state {
-        flex: 0 0 auto;
-        align-items: flex-start;
-    }
-    .header-right {
-        flex: 1 1 auto;
-        justify-content: flex-start;
-    }
-}
+    .state { flex: 1; flex-direction: column; gap: 0; }
+    .starts, .phases { padding: 8px 12px 0; background: var(--panel); }
+    .phases { padding-block: 8px; border-bottom: 1px solid var(--line); }
+    .starts .btn { flex: 1; padding: 5px 4px; }
+    .phases li { flex-direction: column; gap: 0; padding: 3px 6px 6px; font-size: 12px; }
+    /* Comandi e fasi solo dove servono, il resto dello schermo è della pagina */
+    body:not([data-view="controllo"]) :is(.starts, .phases, .dose-panel) { display: none !important; }
 
-@media (max-width: 980px) {
-    .top-row {
-        flex-wrap: wrap;
-    }
-    .top-row .container {
-        width: 100%;
-        min-width: unset;
-        max-width: unset;
-    }
-    .derived-row .derived-container {
-        width: 100%;
-        min-width: unset;
-        max-width: unset;
-    }
-    .kpi-row {
-        flex-wrap: wrap;
-    }
-    .kpi-card {
-        min-width: 120px;
-    }
-}
+    .alerts, .dose-panel { border-radius: 0; border-width: 1px 0; }
+    .view { margin-top: 0; }
+    .console, .sheet, .strip { border-radius: 0; border-width: 1px 0; }
+    .console { display: flex; flex-direction: column; }
+    .side { display: contents; }
+    /* Primo sguardo dall'orto: valori e impianto. Il grafico si apre a richiesta */
+    .plant { order: 1; }
+    .signals { order: 2; }
+    .log { order: 3; }
+    body:not(.chart-open) .signals > :not(.panel-head), body:not(.chart-open) .signals .panel-head > :not(h2, .phone-only) { display: none; }
+    .deck-top:has([data-state="IDLE"]) ~ .phases, .reg .rows > div:has([data-r="error"], [data-r="hourly"], [data-r="last"]) { display: none; }
+    .sheet-title { padding: 0 12px; }
+    .panel { padding: 12px; }
 
-@media (max-width: 768px) {
-    /* padding-left/right rispettano il notch in landscape */
-    body {
-        padding: 10px;
-        padding-left: max(10px, env(safe-area-inset-left));
-        padding-right: max(10px, env(safe-area-inset-right));
-        padding-bottom: max(10px, env(safe-area-inset-bottom));
-    }
-    .brand-mark { font-size: 12px; }
-    /* FIX 7 — il logo andava a capo da solo sotto ai pulsanti: sembrava rotto */
-    .arduino-logo { display: none; }
-    .status-value-lg { font-size: 24px; padding: 5px 14px; }
-    .state-progress-wrap { width: 180px; }
-    .state-timer { width: 180px; }
+    .btn, .hours button, input[type="number"], select, .seg button { min-height: 44px; }
+    input, select { font-size: 16px !important; }
+    .seg { display: flex; width: 100%; }
+    .seg button { flex: 1; padding: 4px 2px; }
+    .check { min-height: 44px; }
+    input[type="checkbox"] { width: 24px; height: 24px; flex: none; }
+    input[type="range"] { flex: 1; min-height: 44px; }
+    summary { min-height: 44px; line-height: 44px; }
+    .hours { grid-template-columns: repeat(6, 1fr); }
+    .fields, .rows.two { grid-template-columns: minmax(0, 1fr); }
+    .panel > .btn, details > .btn { width: 100%; }
 
-    /* FIX 5 — una riga che scorre invece di 3 righe impilate */
-    .tabs {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        scrollbar-width: thin;
-        -webkit-overflow-scrolling: touch;
-    }
-    .tab, .tabs-divider { flex: 0 0 auto; }
-
-    /* FIX 5 — KPI a 2 colonne di pari altezza invece di 3+2 sfrangiato.
-       L'ultima card di un numero dispari prende la riga intera. */
-    .kpi-row {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-    }
-    .kpi-card, .kpi-card-sm { min-width: 0; padding: 10px 12px; }
-    .kpi-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
-    /* In griglia le card sono già di pari altezza: il min-height sull'etichetta
-       (che su desktop tiene allineate le righe) qui è solo spazio sprecato. */
-    .kpi-label {
-        font-size: 10px;
-        letter-spacing: 0.4px;
-        margin-bottom: 4px;
-        min-height: 0;
-    }
-    .kpi-range { font-size: 10px; margin-top: 2px; }
-
-    /* FIX 1 — la griglia derivata restava a 2 colonne: su telefono
-       significava canvas da 138x68px, illeggibili. */
-    .derived-row { grid-template-columns: 1fr; }
-    .chart-box, .derived-container .chart-box { height: 240px; }
-
-    /* FIX 6 — target da 44px sui comandi (STOP ALL stava a 36px) */
-    .tab { padding: 7px 12px; font-size: 11px; min-height: 44px; }
-    .kpi-value { font-size: 20px; }
-    .actions { flex-wrap: wrap; gap: 6px; }
-    .btn { padding: 8px 12px; font-size: 11px; min-height: 44px; }
-    /* Il toggle tema va nell'angolo in alto a destra, sulla riga del brand:
-       in flusso finiva da solo su una riga sua (44px di header sprecati),
-       lo stesso difetto che aveva il logo Arduino. */
-    .header { position: relative; }
-    .btn-theme {
-        width: 44px;
-        height: 44px;
-        position: absolute;
-        top: 0;
-        right: 0;
-    }
-    .actions { flex: 1 1 100%; }
-    input[type="number"],
-    input[type="text"],
-    input[type="time"],
-    input[type="date"],
-    select { min-height: 44px; }
-    .pump-bar { gap: 6px; }
-    .pump-indicator { padding: 4px 8px; font-size: 10px; }
-    .pump-info { margin-left: 0; }
-    .settings-grid { grid-template-columns: 1fr; }
-    .sysinfo-grid { grid-template-columns: repeat(2, 1fr); }
-    .dose-sensor-row { gap: 8px; }
-    .dose-sensor-item { min-width: 80px; }
-    .manual-dose-controls { flex-direction: column; align-items: stretch; }
-    .dose-buttons { justify-content: center; }
-    .btn-dose { flex: 1; justify-content: center; min-height: 44px; }
+    .signals .seg { order: 1; }
+    .readout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 12px; }
+    .readout > div:last-child { grid-column: 1 / -1; }
+    .readout > div:first-child dd { font-size: 13px; line-height: 22px; white-space: nowrap; }
+    .signals-box { height: 440px; }
+    .link { min-height: 36px; }
+    /* Registro: ora, evento e durata su una riga, il dettaglio sotto */
+    .log thead { display: none; }
+    .log tr { display: grid; grid-template-columns: auto 1fr auto; column-gap: 12px; align-items: baseline; border-top: 1px solid var(--line); }
+    .log td { padding: 0; border: 0; white-space: normal !important; }
+    .log td:nth-child(4):not(:empty) { grid-column: 1 / -1; padding-bottom: 8px; color: var(--text-2); }
+    .log .empty { grid-column: 1 / -1; padding: 16px 0; }
+    .toast { bottom: calc(76px + env(safe-area-inset-bottom)); width: max-content; }
 }
-
-@media (max-width: 480px) {
-    body {
-        padding: 8px;
-        padding-left: max(8px, env(safe-area-inset-left));
-        padding-right: max(8px, env(safe-area-inset-right));
-        padding-bottom: max(8px, env(safe-area-inset-bottom));
-    }
-    .chart-box, .derived-container .chart-box { height: 220px; }
-    .header-left { gap: 8px; }
-    .brand-mark { font-size: 11px; }
-    .server-clock { font-size: 11px; }
-    .status-value-lg { font-size: 20px; padding: 4px 12px; }
-    .state-progress-wrap { width: 140px; }
-    .state-timer { width: 140px; }
-    .status-value { font-size: 12px; padding: 3px 8px; }
-    .kpi-card { min-width: 0; padding: 10px 12px; }
-    .kpi-label { font-size: 10px; }
-    .kpi-value { font-size: 18px; }
-    .pump-indicator { font-size: 10px; padding: 3px 6px; }
-    .sysinfo-grid { grid-template-columns: 1fr 1fr; }
-}
-
-/* Landscape basso (telefono ruotato): il cromo mangia tutto lo schermo,
-   i grafici tornano bassi ma restano leggibili. */
-@media (max-height: 480px) and (orientation: landscape) {
-    .chart-box, .derived-container .chart-box { height: 200px; }
-}
-
-/* ── Settings section helpers ─────────────────────────────────── */
-.settings-section .btn-save { margin-top: 12px; }
-
-/* Export row: filters + button inline */
-.settings-export-row {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.export-actions {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-card);
-}
-
-.export-actions .export-hint {
-    margin: 0;
-    font-size: 11px;
-    color: var(--text-muted);
-}
-
-/* FSM history section — full width inside the config grid */
-.settings-history-section {
-    grid-column: 1 / -1;
-    margin-top: 24px;
-    background: var(--bg-card-glass);
-    border: 1px solid var(--border-card);
-    border-radius: 12px;
-    border-left: 3px solid var(--accent);
-    padding: 16px;
-}
-
-.settings-history-header {
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-    margin-bottom: 12px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--border-card);
-}
-
-.settings-history-title {
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--accent);
-    letter-spacing: 1px;
-    text-transform: uppercase;
-}
-
-.settings-history-sub {
-    font-size: 11px;
-    color: var(--text-muted);
-    font-family: 'Roboto Mono', monospace;
-}
-
-.setting-hint {
-    font-size: 12px;
-    color: var(--text-muted);
-    margin: 0 0 6px;
-}
-
-/* ── Test attuatori (tab System) ───────────────────────────────── */
-.pump-test-list { display: flex; flex-direction: column; }
-.pump-test-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 6px 0;
-    border-bottom: 1px solid var(--border-card);
-}
-.pump-test-row:last-child { border-bottom: none; }
-.pump-test-name { flex: 1; font-size: 13px; }
-/* Stato come testo ON/OFF, il colore rinforza soltanto (PRODUCT.md principio 4) */
-.pump-test-state {
-    font-family: 'Roboto Mono', monospace;
-    font-size: 12px;
-    min-width: 3ch;
-    color: var(--text-muted);
-}
-.pump-test-state.on { color: var(--state-neutral); font-weight: 700; }
-.btn-pump-test:disabled { opacity: 0.45; cursor: not-allowed; }
-.pump-test-status { font-size: 12px; color: var(--text-muted); margin: 8px 0 0; min-height: 1.4em; }
-.pump-test-status.err { color: var(--state-danger); }
-
-/* ── Toast notifica salvataggio ────────────────────────────────── */
-.cfg-toast {
-    position: fixed;
-    bottom: 24px;
-    left: 50%;
-    transform: translateX(-50%);
-    background: var(--state-neutral);
-    color: var(--text-on-color);
-    font-family: 'Roboto Mono', monospace;
-    font-size: 13px;
-    font-weight: 700;
-    padding: 10px 24px;
-    border-radius: 8px;
-    box-shadow: 0 4px 16px rgba(0,0,0,0.4);
-    opacity: 0;
-    transition: opacity 0.3s;
-    pointer-events: none;
-    z-index: 9999;
-}
-.cfg-toast.cfg-toast-error { background: var(--state-danger); }
-
-/* FSM table — wide, relaxed */
-.fsm-table {
-    width: 100%;
-    min-width: 600px;
-    border-collapse: collapse;
-}
-.fsm-table th,
-.fsm-table td {
-    padding: 10px 14px;
-    text-align: left;
-    font-size: 13px;
-    font-family: 'Roboto Mono', monospace;
-}
-.fsm-table th {
-    color: var(--text-muted);
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 11px;
-    letter-spacing: 0.8px;
-    border-bottom: 1px solid var(--border-card);
-}
-.fsm-table td {
-    border-bottom: 1px solid var(--border-card);
-    color: var(--text-primary);
-}
-.fsm-table tbody tr:last-child td {
-    border-bottom: none;
-}
-.fsm-table .state-badge {
-    font-size: 12px;
-    padding: 3px 10px;
-}
-
-/* ================================================================
- *  PREFERS-REDUCED-MOTION
- *  Honor user-requested reduced motion. State-change transitions
- *  collapse to near-instant; loading spinner pauses.
- * ================================================================ */
 
 @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-        scroll-behavior: auto !important;
-    }
-}
-
-/* ================================================================
- *  TELEFONO: controllo e comandi con una mano, non il desktop stretto.
- *  Stato e STOP ALL fissi in alto, navigazione fissa in basso; valori,
- *  pompe e comandi solo in Live (body[data-view], vedi switchTab).
- *  ponytail: solo CSS sullo stesso DOM. Se le viste divergono troppo,
- *  allora un template telefono separato.
- * ================================================================ */
-@media (max-width: 600px), (max-height: 480px) and (orientation: landscape) {
-    :root {
-        --phone-top: calc(56px + env(safe-area-inset-top));
-        --phone-nav: calc(56px + env(safe-area-inset-bottom));
-    }
-
-    body {
-        display: block;
-        padding: calc(var(--phone-top) + 12px) max(12px, env(safe-area-inset-right))
-                 calc(var(--phone-nav) + 12px) max(12px, env(safe-area-inset-left));
-    }
-    body[data-view="charts"] { padding-bottom: calc(var(--phone-nav) + 56px); }
-
-    .app-container { position: relative; display: flex; flex-direction: column; }
-    .header, .header-right { display: contents; }
-    .arduino-logo, .actions-divider, .tabs-divider, .export-row { display: none; }
-    .header-left { margin-bottom: 12px; min-height: 44px; align-items: center; }
-    body:not([data-view="system"]) :is(.header-left, .btn-theme) { display: none; }
-    body:not([data-view="live"]) :is(.kpi-row, .pump-bar, #irrigate-btn, #mix-btn, #refill-btn) { display: none; }
-    body:not([data-view="live"]) .actions { margin: 0; }
-
-    /* Stato: la risposta a "va tutto bene?", sempre a schermo */
-    .header-state {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        z-index: 20;
-        width: 100%;  /* il justify-self del desktop la stringeva al contenuto */
-        height: var(--phone-top);
-        min-width: 0;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        padding: env(safe-area-inset-top) 104px 0 max(12px, env(safe-area-inset-left));
-        background: var(--bg-header);
-        border-bottom: 1px solid var(--border-card);
-    }
-    /* Due righe: in IDLE il badge porta anche il motivo del non-dosaggio
-       ("IDLE · EC bassa 0.76 · dosaggio in arrivo") e su touch non c'è tooltip */
-    #system-status { min-width: 0; font-size: 15px; line-height: 1.15; padding: 3px 8px; }
-    .state-timer { flex: none; width: auto; white-space: nowrap; }
-    .state-progress-wrap {
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: -1px;
-        width: auto;
-        height: 2px;
-        border-radius: 0;
-    }
-    #stop-all-btn {
-        position: fixed;
-        top: calc(env(safe-area-inset-top) + 6px);
-        right: max(12px, env(safe-area-inset-right));
-        z-index: 21;
-        min-height: 44px;
-        padding: 0 12px;
-    }
-
-    /* Un solo pannello strumenti: niente griglia di card. L'allarme è il
-       valore rosso con ⚠, non la cornice: se è tutto rosso non spicca nulla. */
-    .kpi-row {
-        order: 1;
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1px;
-        margin-bottom: 12px;
-        background: var(--border-card);
-        border: 1px solid var(--border-card);
-        border-radius: 10px;
-        overflow: hidden;
-    }
-    .kpi-row .kpi-card { min-width: 0; padding: 10px 12px; background: var(--bg-card); border: 0; border-radius: 0; box-shadow: none; }
-    .kpi-row .kpi-label { font-size: 11px; }
-    .kpi-row .kpi-value { font-size: 26px; }
-    .kpi-row .kpi-range { display: none; }
-    #kpi-ph { order: -2; }
-    #kpi-ec { order: -1; }
-    #kpi-level { display: flex; align-items: center; gap: 10px; }
-    #kpi-level .kpi-label { margin: 0; }
-    #kpi-level .kpi-value-row { order: 1; margin: 0 0 0 auto; }
-    #kpi-level.kpi-alert::before { display: none; }  /* LOW lo dice già la pill */
-
-    .pump-bar { order: 2; margin-bottom: 12px; }
-    .pump-indicator { padding: 6px 10px; font-size: 12px; }
-    .pump-indicator:not(.active, .pump-info) { display: none; }  /* conta ciò che gira */
-
-    .actions { order: 3; flex: none; margin-bottom: 12px; }
-    .actions .btn-action { flex: 1; min-height: 44px; font-size: 13px; }
-
-    #charts-root { order: 4; }
-    #tab-live .derived-row { display: none; }  /* gli altri sensori stanno in Grafici */
-
-    /* Navigazione: 4 voci, i periodi sopra solo in Grafici (griglia da 12) */
-    .tabs {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 20;
-        display: grid;
-        grid-template-columns: repeat(12, minmax(0, 1fr));
-        gap: 0;
-        margin: 0;
-        padding: 0 0 env(safe-area-inset-bottom);
-        overflow: visible;
-        background: var(--bg-header);
-        border: 0;
-        border-top: 1px solid var(--border-card);
-        border-radius: 0;
-    }
-    .tab {
-        grid-column: span 3;
-        height: 56px;
-        min-height: 56px;
-        padding: 0;
-        border: 0;
-        border-radius: 0;
-        font-size: 13px;
-    }
-    .tab:hover { background: none; }
-    .tab-graph { display: flex; }
-    .tab-period { display: none; grid-column: span 2; height: 44px; min-height: 44px; font-size: 11px; }
-    body[data-view="charts"] .tab-period { display: flex; }
-    .tab.active,
-    body[data-view="charts"] .tab-graph {
-        background: none;
-        border: 0;
-        color: var(--accent);
-        font-weight: 700;
-        box-shadow: inset 0 2px 0 var(--accent);
-    }
-
-    /* Dosing: prima ciò che si comanda, la taratura PID in fondo */
-    #tab-dosaggi.active { display: flex; flex-direction: column; }
-    .manual-dose-panel { order: -1; }
-    .pid-section { order: 1; }
-    .dosaggi-kpi-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
-    /* System: le etichette nowrap allargavano la pagina a 644px */
-    .settings-grid { grid-template-columns: minmax(0, 1fr); }
-    .settings-section { min-height: 0; border-left-width: 1px; }
-    .setting-row label { white-space: normal; }
-
-    /* Sotto i 16px iOS ingrandisce la pagina a ogni tocco su un campo */
-    .app-container input, .app-container select { font-size: 16px; }
-
-    /* Bersagli tattili da 44px anche nei controlli secondari di System e Dosing */
-    .btn-range, .btn-aggr, .btn-test-dur, .btn-pump-test { min-height: 44px; }
-    .btn-page { min-width: 44px; }
-    .app-container input[type="checkbox"] { width: 24px; height: 24px; }
-    .app-container input[type="range"] { min-height: 44px; }
-
-    /* Sopra la barra, non sopra le sue voci */
-    .cfg-toast {
-        bottom: calc(var(--phone-nav) + 12px);
-        width: max-content;
-        max-width: calc(100vw - 24px);
-    }
-    body[data-view="charts"] .cfg-toast { bottom: calc(var(--phone-nav) + 56px); }
-}
-
-/* Telefono in orizzontale: tutti i valori su una riga, i grafici restano visibili */
-@media (max-height: 480px) and (orientation: landscape) {
-    .kpi-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    #kpi-level { grid-column: auto; flex-wrap: wrap; }
-}
-
-/* iPhone SE prima serie: RECIRCULATING + timer finivano sotto STOP ALL */
-@media (max-width: 340px) {
-    #system-status { font-size: 14px; padding: 4px 6px; }
+    * { transition: none !important; }
 }

@@ -32,7 +32,7 @@ echo "→ py_compile (un errore di sintassi non deve arrivare sulla board)"
 echo "→ self-check (dosi, log e batteria non devono arrivare rotti sulla board)"
 (cd python && python3 pid_controller.py && python3 dose_log.py \
     && python3 fsm_log.py && python3 litime_battery.py \
-    && python3 config_manager.py && python3 command_guard.py) \
+    && python3 config_manager.py && python3 command_guard.py && python3 predictive_model.py) \
     || { echo "ERRORE: self-check fallito"; exit 1; }
 
 echo "→ verifica completezza archivio"

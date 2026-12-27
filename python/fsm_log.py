@@ -85,7 +85,7 @@ def history(days, now_ms):
             "ts": ts,
             "state": name,
             "detail": e[2] if len(e) == 3 else None,
-            "duration_min": round((nxt - ts) / 60000, 1),
+            "duration_min": round((nxt - ts) / 60000, 2),
         })
     return out
 

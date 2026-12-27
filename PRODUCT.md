@@ -22,7 +22,7 @@ Success looks like: the operator opens the UI, knows within 2 seconds whether th
 
 Confident, calm, instrument-like. Three words: **precise, unhurried, honest.**
 
-Voice in copy: terse, technical, Italian where user-facing, English-leaning for engineering terms (`IRRIGATE`, `pH Down`, `DOSING`). Numbers always carry their unit. Status changes are stated, not celebrated. The UI does not congratulate the user, animate decorative success, or use playful copy.
+Voice in copy: terse, technical, Italian on every screen; only product and engineering names that have no Italian equivalent stay English (`pH Down`, `PID`). FSM code names live in logs and tooltips. Numbers always carry their unit. Status changes are stated, not celebrated. The UI does not congratulate the user, animate decorative success, or use playful copy.
 
 Emotional goal: the operator should feel they are reading a measurement, not a marketing surface. Closer to a marine chartplotter or a Grafana board than to a smart-home consumer app.
 
@@ -44,6 +44,6 @@ Emotional goal: the operator should feel they are reading a measurement, not a m
 ## Accessibility & Inclusion
 
 - **WCAG AA** contrast across both themes (dark default, light variant).
-- **`prefers-reduced-motion`** must disable: the `.kpi-alert-flash` keyframes, the `.pump-pulse` animation, the `#live-circle` flash, and the dose-button pulse. State-change transitions ≤200ms may remain.
-- Tabular layout (the `data-table`, the dosaggi tables) must remain readable when zoomed to 200%.
+- **`prefers-reduced-motion`** disables every transition. There are no looping animations to begin with.
+- Tabular layout (`.data-table`) must remain readable when zoomed to 200%.
 - State semantics must not rely on color alone: badges already carry text labels — keep that invariant for any future status element.

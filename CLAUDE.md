@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 They talk over **Arduino Bridge RPC** (`Arduino_RouterBridge`). Python calls named functions registered with `Bridge.provide_safe(...)` in `sketch.ino` (e.g. `nutrients_on`, `start_irrigation`, `rtc_get_datetime`). That list of `provide_safe` calls (around `sketch/sketch.ino:459`) is the entire MCU↔Python contract — keep both sides in sync when changing it. `get_sensor_data` returns 6 floats: `temp_c, ec_v, ph_mv, float_ok, level_cm, cut_mask` (Python also accepts the old 5-element firmware, mask = 0).
 
-UI copy is Italian; engineering terms (FSM state names, `pH Down`, `DOSING`) stay English. See `PRODUCT.md` for the design bar — instrument-grade, Grafana-like, no decorative animation.
+UI copy is Italian, FSM states included (`STATES` in `app.js`); `pH Down` and `PID` stay. Code names (`IDLE`, `DOSING`) are for logs, API and tooltips. See `PRODUCT.md` for the design bar — instrument-grade, Grafana-like, no decorative animation.
 
 ## Running it
 
@@ -28,7 +28,7 @@ SIM_MODE=1 SIM_PORT=5001 python3 main.py   # UI at http://localhost:5001
 
 **Sketch**: only compiles inside App Lab — `arduino-cli` locally is blocked by the RouterBridge stub. Profile/libs in `sketch/sketch.yaml` (`fqbn: arduino:zephyr:unoq`). Inline driver headers (`ds1302.h`, `ntc_temp.h`, `ssd1306_i2c_min.h`, `ultrasonic_level.h`) are vendored — no external libs beyond MsgPack/DebugLog/ArxContainer.
 
-**Tests**: no framework. `evals/sim_eval.py` (`--fast` = static checks only) runs the FSM in SIM through ten scenarios, lost bridge replies and a stopped database included; several modules have a self-check (`python3 <file>`). UI changes: run SIM mode and click through the affected tab.
+**Tests**: no framework. `evals/sim_eval.py` (`--fast` = static checks only, `evals/ui_check.js` for the page included) runs the FSM in SIM through ten scenarios, lost bridge replies and a stopped database included; several modules have a self-check (`python3 <file>`). UI changes: run SIM mode and click through the affected tab.
 
 ## Architecture notes that span files
 
@@ -83,7 +83,7 @@ Chi legge storico lungo deve spezzare in chunk temporali.
 - `README.md` — presentazione, sicurezza, architettura, pinout, SIM, installazione. API in `docs/API.md`, taratura del dosaggio in `docs/TARATURA.md`.
 - `PRODUCT.md` — user, design principles, accessibility (WCAG AA, `prefers-reduced-motion`).
 - `DESIGN.md` — visual system: read it before touching `assets/`.
-- `assets/CLAUDE.md` — frontend rules (hidden tabs, config inputs, phone view): read it before touching `assets/`.
+- `assets/CLAUDE.md` — frontend rules (hidden pages, config inputs, signals chart, phone view): read it before touching `assets/`.
 - `LIQUIDI_DESIGN.md` / `LIQUIDI_FASE2_TEST.md` — liquids area + PID/predictive model design and test plan.
 - `wiki/` + `WIKI.md` — local UNO Q knowledge base (datasheet, chips, Bridge RPC). Grep here before searching online for board specifics. Solo locale: gitignored, mai nel repo (copie della documentazione Arduino).
 
@@ -104,7 +104,7 @@ caches: add the folder line; don't enumerate inside.
 ├── README.md                 — presentazione GitHub (modello WLED): hero con screenshot, funzioni, galleria, sicurezza, architettura; FSM, pinout e config in <details>
 ├── README.en.md              — traduzione inglese del README, stessa struttura (link di lingua in cima a entrambi: tenerli allineati)
 ├── PRODUCT.md                — target user, design principles, accessibility (WCAG AA)
-├── DESIGN.md                 — design system: token, tipografia, componenti, regole visive (North Star: The Chartplotter)
+├── DESIGN.md                 — design system: pagine, segnali, colori, regole visive (North Star: The Chartplotter)
 ├── LIQUIDI_DESIGN.md         — liquids area + PID/predictive model design
 ├── LIQUIDI_FASE2_TEST.md     — PID/predictive phase-2 test plan
 ├── changelog.md              — past UI/FSM bugs + fixes (read before touching dosing/FSM display)
@@ -137,6 +137,7 @@ caches: add the folder line; don't enumerate inside.
 │   └── history.db            — generated: store locale (gitignored)
 │
 ├── evals/                    — valutazione della FSM in SIM (fuori dallo zip di deploy)
+│   ├── ui_check.js           — pagina senza browser (Node): id e funzioni citati, chiamate presenti in main.py, periodi ≤500 intervalli, testi di stato, blocco dose, corsie; lo lancia `--fast`
 │   └── sim_eval.py           — controlli statici (--fast) + 10 scenari SIM: dosaggio, rabbocco ok/fallito, inverno ad acqua chiusa con dose a impulsi, limite di livello basso (--winter = solo questi due), risposte perse dal bridge, riavvio + dose manuale + STOP ALL, comandi/file rovinati/rabbocco bottiglia/orario, database fermo + sonda staccata + test pompa interrotto, nutrienti vuoti; serve un Python con requirements_sim.txt
 │
 ├── python/                   — MPU brain (Debian Linux): FSM, dosing/PID, REST + Socket.IO
@@ -146,7 +147,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── time_manager.py       — layered time: internet → RTC → extrapolation → system clock
 │   ├── liquids_manager.py    — liquids/nutrient inventory + consumption tracking
 │   ├── pid_controller.py     — PID dosing controller (integrale per ciclo; `python3 pid_controller.py` = self-check)
-│   ├── predictive_model.py   — predictive dosing model
+│   ├── predictive_model.py   — predictive dosing model; consumi giornalieri con i giorni senza dosi a zero (`python3 predictive_model.py` = self-check)
 │   ├── fsm_log.py            — in-memory FSM event log (persists to config/fsm_history.json); i DOSING portano la correzione (pH|EC) → pompa dei marcatori sui grafici; dosing_state() ridà pausa e tentativi al boot (`python3 fsm_log.py` = self-check)
 │   ├── refill_log.py         — in-memory refill event log (persists to config/refill_history.json)
 │   ├── dose_log.py           — in-memory dosing-cycle event log (persists to config/dose_history.json); pump + ml per ciclo → fonte di predictive_model.dose_efficacy(); pair_to_dosing() abbina ciclo ↔ DOSING (`python3 dose_log.py` = self-check)
@@ -178,12 +179,12 @@ caches: add the folder line; don't enumerate inside.
 │
 ├── assets/                   — web UI served by the web_ui brick
 │   ├── CLAUDE.md             — regole del frontend, caricate solo lavorando in assets/ (fuori dallo zip di deploy)
-│   ├── index.html            — UI shell; all tabs pre-built in the DOM at load
-│   ├── app.js                — entire frontend (single file): tabs, charts, socket handlers
+│   ├── index.html            — le cinque pagine (Controllo, Analisi dosi, Liquidi, Taratura, Configurazione), tutte nel DOM
+│   ├── app.js                — entire frontend (single file): dati, grafico dei segnali, comandi, socket
 │   ├── style.css             — UI styles
 │   ├── fonts/                — Open Sans + Roboto Mono (ttf/woff2 + OFL) + fonts.css
 │   ├── img/                  — favicon, apple-touch-icon (icona Home iPhone, 180x180 opaca), nodata.svg, Arduino logo (+ .license)
-│   ├── libs/                 — vendored JS: Chart.js 4.5.1, chartjs annotation plugin, socket.io
+│   ├── libs/                 — vendored JS: Chart.js 4.5.1, socket.io
 │   └── .claude-flow/         — generated: claude-flow per-dir artifacts
 │
 ├── config/                   — runtime config + logs (gitignored except .gitkeep; auto-generated)
@@ -201,7 +202,7 @@ caches: add the folder line; don't enumerate inside.
 ├── docs/                     — documentazione di dettaglio + screenshot
 │   ├── API.md                — tabella di tutti gli endpoint REST (tenerla allineata a main.py)
 │   ├── TARATURA.md           — parametri PID in uso ed effetti misurati su questo impianto
-│   └── assets/               — dashboard.png, phone.png, dosing.png, system.png: screenshot della UI in SIM (config di default), usati dal README
+│   └── assets/               — dashboard.png, phone.png, dosing.png, system.png: Controllo, telefono, Analisi dosi, Taratura in SIM (dati simulati), usati dal README
 │
 ├── data/                     — generated: time-series data store
 │   ├── sim_tsdata.db         — SIM SQLite time-series DB

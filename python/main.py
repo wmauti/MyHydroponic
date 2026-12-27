@@ -338,6 +338,9 @@ def on_system_status():
         "mcu_last_ok_sec_ago": round(time.time() - _last_mcu_ok_ts),
         "battery": litime_battery.snapshot(),
         "alerts": _system_alerts(),
+        # Perché ogni regolatore non sta correggendo: [breve, esteso] o None se è in fascia
+        "regulators": {k: _loop_hint(k) for k in ("ph", "ec")},
+        "time": now_dt.strftime("%H:%M:%S"),
     }
 
 ui.expose_api("GET", "/api/system_status", on_system_status)
@@ -805,7 +808,8 @@ def on_chart_events(days: str = "1"):
             m = row_of.get(i) or {}
             out.append({"ts": ts, "kind": "dose",
                         "pump": _DOSE_PUMP.get(ev.get("detail")) or m.get("pump"),
-                        "ml": m.get("ml"), "source": m.get("source")})
+                        **{k: m.get(k) for k in ("ml", "source", "ph_before", "ph_after",
+                                                 "ec_before", "ec_after")}})
     return out
 
 ui.expose_api("GET", "/api/chart_events/{days}", on_chart_events)
@@ -1833,39 +1837,39 @@ def need_dosing(ph_value, ec_ms) -> bool:
         return True
     return False
 
-def _idle_hint():
-    """Perché la FSM in IDLE non sta correggendo un valore fuori soglia (o perché
-    è ferma): (breve, esteso) per header e tooltip, None se non c'è nulla da dire.
-    Prima l'header diceva solo IDLE con il pH a 7.5 e il motivo stava nei log.
-    Segue l'ordine dei controlli del ramo IDLE del main_loop e di start_dosing()."""
-    if time_manager.get_cached_time().year < 2025:
-        return ("ora non valida",
-                "Orologio non affidabile (batteria RTC scarica?): la FSM resta ferma "
-                "finché non imposti l'ora (/api/set_time).")
-    low_h = _low_hours()
-    if low_h is not None and _low_tolerated():
-        return ("acqua bassa · rabbocco chiuso",
-                f"Livello basso da {low_h:.0f} ore e acqua di rabbocco chiusa: aggiungi acqua "
-                f"a mano. L'impianto continua, ma tra {LOW_MAX_HOURS - low_h:.0f} ore si ferma "
-                f"per non far girare le pompe a secco.")
-    ph, ec = _last_values.get("ph"), _last_values.get("ec")
-    if ph is None or ec is None or not need_dosing(ph, ec):
+def _loop_hint(kind):
+    """Perché il regolatore di pH o EC non sta correggendo un valore fuori soglia:
+    (breve, esteso), None se il valore è in fascia. Prima ciò che va sistemato a mano (sonda,
+    blocco, bottiglia), poi le attese: una dose rifiutata fa ripartire la pausa, e con la
+    bottiglia vuota si leggeva sempre "tra N min"."""
+    v = _last_values.get(kind)
+    if v is None:
         return None
-    if not (pid_controller.plausible("ph", ph) and pid_controller.plausible("ec", ec)):
+    if not pid_controller.plausible(kind, v):
         return "sonda da controllare", _probe_alert()
-    if ec < EC_MIN:
-        what, full, kind, bottle = (f"EC bassa {ec:.2f}", f"EC {ec:.3f} < {EC_MIN}.",
-                                    "ec", "nutrients")
-    elif ec > EC_MAX:
-        return (f"EC alta {ec:.2f}",
-                f"EC {ec:.3f} > {EC_MAX}: non c'è una pompa di diluizione, "
-                f"scende con la prossima irrigazione.")
-    elif ph > PH_MAX:
-        what, full, kind, bottle = (f"pH alto {ph:.2f}", f"pH {ph:.2f} > {PH_MAX}.",
-                                    "ph", "ph_down")
+    if kind == "ec":
+        if v > EC_MAX:
+            return (f"EC alta {v:.2f}",
+                    f"EC {v:.3f} > {EC_MAX}: non c'è una pompa di diluizione, "
+                    f"scende aggiungendo acqua.")
+        if v >= EC_MIN:
+            return None
+        what, full, bottle = f"EC bassa {v:.2f}", f"EC {v:.3f} < {EC_MIN}.", "nutrients"
     else:
-        return (f"pH basso {ph:.2f}",
-                f"pH {ph:.2f} < {PH_MIN}: non c'è una pompa pH-up, serve un intervento manuale.")
+        if v < PH_MIN:
+            return (f"pH basso {v:.2f}",
+                    f"pH {v:.2f} < {PH_MIN}: non c'è una pompa pH-up, serve un intervento manuale.")
+        if v <= PH_MAX:
+            return None
+        what, full, bottle = f"pH alto {v:.2f}", f"pH {v:.2f} > {PH_MAX}.", "ph_down"
+    if pid_controller.is_in_lockout(kind):
+        return (f"{what} · in blocco",
+                f"{full} I dosaggi precedenti non hanno spostato il valore: blocco "
+                f"temporaneo (si toglie in Taratura).")
+    if not _has_enough_in_bottle(bottle, 0):
+        return (f"{what} · bottiglia vuota",
+                f"{full} Bottiglia {_BOTTLE_LABEL[bottle]} sotto la soglia di protezione: "
+                f"ricaricala e registra il rabbocco in Liquidi.")
     n, cap = _dosing_attempts_since_irrigation, MAX_DOSING_BEFORE_IRRIGATION
     if n >= cap:
         return (f"{what} · {n}/{cap} tentativi",
@@ -1877,15 +1881,27 @@ def _idle_hint():
         return (f"{what} · tra {mins} min",
                 f"{full} Pausa tra un dosaggio e l'altro ({DOSING_COOLDOWN_SEC // 60} min): "
                 f"prossimo tentativo ({n + 1}/{cap}) tra {mins} min.")
-    if pid_controller.is_in_lockout(kind):
-        return (f"{what} · PID in blocco",
-                f"{full} I dosaggi precedenti non hanno spostato il valore: blocco "
-                f"temporaneo (Reset lockout nel tab Dosing).")
-    if not _has_enough_in_bottle(bottle, 0):
-        return (f"{what} · bottiglia vuota",
-                f"{full} Bottiglia {bottle} sotto la soglia di protezione: ricaricala "
-                f"e registra il rabbocco.")
     return (f"{what} · dosaggio in arrivo", f"{full} Parte alla prossima lettura.")
+
+
+_BOTTLE_LABEL = {"nutrients": "nutrienti", "ph_down": "pH Down"}
+
+
+def _idle_hint():
+    """Perché la FSM in IDLE è ferma o non sta correggendo un valore fuori soglia:
+    (breve, esteso) per la testata, None se non c'è nulla da dire. EC prima del pH, come in
+    start_dosing(); il motivo di ciascuno sta anche in system_status → regulators."""
+    if time_manager.get_cached_time().year < 2025:
+        return ("ora non valida",
+                "Orologio non affidabile (batteria RTC scarica?): la FSM resta ferma "
+                "finché non imposti l'ora (/api/set_time).")
+    low_h = _low_hours()
+    if low_h is not None and _low_tolerated():
+        return ("acqua bassa · rabbocco chiuso",
+                f"Livello basso da {low_h:.0f} ore e acqua di rabbocco chiusa: aggiungi acqua "
+                f"a mano. L'impianto continua, ma tra {LOW_MAX_HOURS - low_h:.0f} ore si ferma "
+                f"per non far girare le pompe a secco.")
+    return _loop_hint("ec") or _loop_hint("ph")
 
 def _bottle_block_dose(pump_name, label) -> bool:
     """Issue 4: se la bottiglia della pompa è vuota (sotto la soglia di protezione

@@ -12,7 +12,7 @@ Cosa significa "meglio" per questo sistema (in ordine di priorità):
   Consumi (ml) e numero di cicli sono colonne di costo, mai obiettivi.
 
 Modalità:
-  python3 evals/sim_eval.py --fast   # ~5s, statico: py_compile, node --check,
+  python3 evals/sim_eval.py --fast   # ~5s, statico: py_compile, node --check, ui_check.js,
                                      # contratto provide_safe ↔ bridge.call,
                                      # margine interval vs failsafe MCU
   python3 evals/sim_eval.py          # --fast + 10 scenari SIM (~15 min; con --winter
@@ -95,6 +95,9 @@ def fast_checks():
         r = subprocess.run(["node", "--check", str(REPO / "assets/app.js")],
                            capture_output=True, text=True)
         check(r.returncode == 0, "node --check assets/app.js", r.stderr.strip()[:200])
+        r = subprocess.run(["node", str(REPO / "evals/ui_check.js")], capture_output=True, text=True)
+        check(r.returncode == 0, "pagina: id, chiamate, periodi, testi (ui_check.js)",
+              next((l for l in r.stderr.splitlines() if "Error" in l), "")[:200])
 
     # 2. contratto MCU ↔ Python: ogni bridge.call() Python deve esistere tra i
     #    provide_safe() dello sketch. È l'intero contratto tra i due processori:

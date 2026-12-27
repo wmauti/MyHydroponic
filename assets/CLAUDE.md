@@ -1,9 +1,14 @@
 # Frontend (`assets/app.js`, single file)
 
-All tabs are pre-built in the DOM at load; "is this tab visible?" is `tab.classList.contains('active')`, not DOM presence. Two consequences the code is careful about:
-- Don't refetch/redraw for hidden tabs. Charts on hidden tabs set `_pendingUpdate` and flush on `switchTab`; socket handlers gate on the active tab.
-- Config inputs are populated only on tab entry. The 7s `reconcileSystemState()` tick updates **status text only**, never input values — otherwise it overwrites what the user is typing. Card renderers (liquids, PID) update in-place and only full-rebuild when a `_*CardsStale` flag is set (after a server-confirmed save).
+Cinque pagine già tutte nel DOM di `index.html`; `showView(id)` ne mostra una. `VIEWS[id].enter` gira all'ingresso (riempie i campi), `refresh` ricarica i dati e può ripetersi mentre l'utente scrive. Regole che il codice rispetta:
+- **Pagine nascoste ferme.** Niente richieste né ridisegni fuori dalla pagina aperta: gli eventi socket passano da `scheduleRefresh()`, che ricarica solo `_view`, e i `render*` escono subito se la loro pagina non è aperta.
+- **I campi si riempiono solo entrando nella pagina o dopo un salvataggio** (`fillConfig`, `renderCards(..., rebuild=true)`). Il giro dei 7 s (`reconcile`) e i socket cambiano solo testi, altrimenti cancellano quello che si sta scrivendo.
+- **Una fonte per lo stato**: `_status` è l'ultima `/api/system_status`. Il motivo per cui un regolatore non dosa lo scrive il server (`regulators`), qui non si indovina.
 
-**Telefono (≤600px, o orizzontale con altezza ≤480px)**: vista a sé nello stesso DOM, solo CSS in fondo a `style.css`. Stato e STOP ALL fissi in alto, navigazione fissa in basso (voce `Grafici` solo telefono, periodi sopra la barra); `body[data-view]`, impostato da `switchTab`, decide cosa resta a schermo. Scopo: controllo e comandi con una mano; la taratura resta sul laptop.
+**Segnali** (`buildSignals`): un solo Chart.js con assi impilati e asse x in millisecondi; fasce, corsie e cursore li disegna `signalsPlugin`. `/get_samples` rende al più 500 intervalli **vuoti compresi**, e solo sulla board: un passo più fine in `PERIODS` in SIM funziona e lì perde i dati recenti. I buchi si spezzano con `withGaps`, non con `spanGaps` (con `segment` Chart.js li unisce).
 
-`changelog.md` documents past UI bugs and their fixes in detail — useful context before touching dosing/FSM display logic.
+**Codice colori**: `data-q="ph|ec|water"` su un elemento dà `--q` a chi sta dentro; per una pompa si usa `quantityOf(pump)`. Verde, ambra e rosso solo per lo stato.
+
+**Telefono (≤600px, o orizzontale con altezza ≤480px)**: stesso DOM, solo CSS in fondo a `style.css`. Stato e Ferma tutto fissi in alto, pagine fisse in basso; comandi e fasi solo in Controllo. Il grafico è chiuso finché non lo si chiede (`toggleChart`): da chiuso `loadControl` non scarica lo storico.
+
+Dopo una modifica: `node evals/ui_check.js` (id, chiamate, periodi, testi), poi SIM e giro nella pagina toccata. `changelog.md` documenta i bug passati della UI.

@@ -1,5 +1,17 @@
 # Changelog
 
+## [Non rilasciato] — 2026-12-27 — Pagina rifatta come postazione di controllo
+
+- **Cinque pagine** al posto di sei schede di grafici più Dosing e System: Controllo, Analisi dosi, Liquidi, Taratura, Configurazione. Stato, comandi e Ferma tutto sempre a schermo, testi in italiano.
+- **Segnali e pompe**: pH, EC, temperatura, accensioni e livello basso su un solo asse del tempo, con un cursore che legge tutto nello stesso istante. Le ore del registro spostano il cursore.
+- **Regolatori**: per pH ed EC il motivo per cui non si sta dosando, ognuno il suo (`regulators` in `/api/system_status`). Prima l'acqua bassa copriva il motivo dell'EC, e con la bottiglia vuota si leggeva sempre "tra N min".
+- **Dose manuale con acqua chiusa**: la pagina la bloccava per livello basso anche quando il server l'accettava.
+- **Dopo un salvataggio** si rileggono solo i campi salvati: prima si perdeva ciò che si stava scrivendo negli altri riquadri.
+- **Previsione dei consumi**: i giorni senza dosi contano zero. Saltandoli prevedeva 700 ml al giorno di nutrienti.
+- **Telefono**: il grafico si apre a richiesta e solo allora si scarica lo storico.
+- **Colori**: fondo neutro (Grafite) e un codice fisso in ogni pagina: viola pH e acido, turchese EC e nutrienti, azzurro acqua. Verde, ambra e rosso dicono solo come va.
+- **Buchi nello storico** visibili come buchi. Tolto il plugin annotation di Chart.js.
+
 ## [Non rilasciato] — 2026-12-27 — Correzioni dopo l'audit
 
 - **Risposte perse dal bridge**: una pompa accesa la cui risposta va in timeout restava "spenta" per il Python: ml non contati e dose rifatta. Ora è creduta accesa finché l'MCU non conferma lo spegnimento.

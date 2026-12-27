@@ -10,7 +10,7 @@ SPDX-License-Identifier: MPL-2.0
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black">
-    <title>MyHydroponic Monitor</title>
+    <title>MyHydroponic</title>
     <link rel="icon" href="./img/favicon.png">
     <link rel="apple-touch-icon" href="./img/apple-touch-icon.png">
     <!-- Font precaricati (WOFF2): evitano il doppio round-trip style.css → @import → font -->
@@ -19,75 +19,328 @@ SPDX-License-Identifier: MPL-2.0
     <link rel="stylesheet" type="text/css" href="fonts/fonts.css">
     <link rel="stylesheet" type="text/css" href="style.css">
 
-    <!-- Chart.js + annotation plugin (vendorizzati e pinnati: la UI deve
-         caricare anche senza internet, es. accesso LAN/Tailscale offline) -->
+    <!-- Vendorizzati e pinnati: la pagina deve caricare anche senza internet -->
     <script defer src="libs/chart-4.5.1.umd.min.js"></script>
-    <script defer src="libs/chartjs-plugin-annotation-3.1.0.min.js"></script>
-
-    <!-- Socket.IO -->
     <script defer src="libs/socket.io.min.js"></script>
-
-    <!-- App -->
     <script defer src="app.js"></script>
 </head>
 
-<body data-view="live">
-<div class="app-container">
+<body data-view="controllo">
+<div class="app">
 
-    <!-- HEADER -->
-    <header class="header">
-        <div class="header-left">
-            <span class="brand-mark">MyHydroponic</span>
-            <span id="server-clock" class="server-clock">--:--:--</span>
-        </div>
-
-        <div class="header-state" role="status" aria-live="polite">
-            <span id="system-status" class="status-value status-value-lg">LOADING…</span>
-            <span id="state-timer" class="state-timer"></span>
-            <div id="state-progress-wrap" class="state-progress-wrap" style="display:none">
-                <div id="state-progress-bar" class="state-progress-bar"></div>
-            </div>
-        </div>
-
-        <div class="header-right">
-            <div class="actions">
-                <!-- FIX 03 — un solo primario pieno (IRRIGATE); avvii secondari in outline,
-                     STOP di emergenza isolato dal divisore -->
-                <button class="btn btn-action btn-irrig"  onclick="sendCommand('start_irrigation')" id="irrigate-btn">IRRIGATE</button>
-                <button class="btn btn-action btn-secondary-action" onclick="sendCommand('start_recirculation')" id="mix-btn">MIX</button>
-                <button class="btn btn-action btn-secondary-action" onclick="sendCommand('refill_on')" id="refill-btn">REFILL</button>
-                <div class="actions-divider"></div>
-                <button class="btn btn-action btn-stop btn-stop-heavy"   onclick="sendCommand('stop_all')" id="stop-all-btn">STOP ALL</button>
-            </div>
-            <button id="theme-toggle" class="btn btn-theme" onclick="toggleTheme()" aria-label="Toggle theme"></button>
-            <img class="arduino-logo" src="./img/RGB-Arduino-Logo_Color Inline Loop.svg" alt="Arduino Logo">
+    <header class="nav">
+        <span class="brand">MyHydroponic</span>
+        <nav class="nav-items" aria-label="Pagine">
+            <button data-view="controllo">Controllo</button>
+            <button data-view="dosi"><span class="wide-only">Analisi </span>dosi</button>
+            <button data-view="liquidi">Liquidi</button>
+            <button data-view="taratura">Taratura</button>
+            <button data-view="config">Config<span class="wide-only">urazione</span></button>
+        </nav>
+        <div class="nav-side">
+            <span class="health" id="health-mcu">MCU --</span>
+            <span class="health" id="health-db">database --</span>
+            <span class="clock" id="server-clock">--:--:--</span>
+            <button id="theme-toggle" class="btn" onclick="toggleTheme()"></button>
         </div>
     </header>
 
-    <!-- AVVISI PERSISTENTI: connessione persa, MCU muto, FSM in ERROR.
-         Prima stava in fondo alla pagina senza stile: nessuno lo vedeva. -->
-    <div id="error-container" class="error-message" role="alert" style="display: none;"></div>
-
-    <!-- PUMP STATUS BAR -->
-    <div class="pump-bar" id="pump-bar">
-        <!-- Stato pompe anche come testo ON/OFF (.pump-state), mai solo colore -->
-        <div class="pump-indicator" id="pump-irrigation"><span class="pump-led"></span>Irrigazione<span class="pump-state">OFF</span></div>
-        <div class="pump-indicator" id="pump-ph_down"><span class="pump-led"></span>pH Down<span class="pump-state">OFF</span></div>
-        <div class="pump-indicator" id="pump-nutrients"><span class="pump-led"></span>Nutrienti<span class="pump-state">OFF</span></div>
-        <div class="pump-indicator" id="pump-recirculation"><span class="pump-led"></span>Ricircolo<span class="pump-state">OFF</span></div>
-        <div class="pump-indicator" id="pump-refill"><span class="pump-led"></span>Refill<span class="pump-state">OFF</span></div>
-        <div class="pump-indicator pump-info" id="next-irrig-badge"><span class="pump-info-icon">&#9202;</span><span id="next-irrig-text">--:--</span></div>
+    <!-- Stato e comandi: sempre a schermo (sticky; sul telefono solo stato e Ferma tutto) -->
+    <div class="deck">
+        <div class="deck-top">
+            <div class="state" id="state">
+                <span class="state-name" id="state-name" role="status">Carico…</span>
+                <span class="state-text" id="state-text"></span>
+            </div>
+            <button class="btn btn-stop" id="stop-all-btn" onclick="sendCommand('stop_all')">Ferma tutto</button>
+        </div>
+        <div class="starts">
+            <button class="btn btn-irrig" id="irrigate-btn" onclick="sendCommand('start_irrigation')">Irriga</button>
+            <button class="btn" id="mix-btn" onclick="sendCommand('start_recirculation')">Ricircolo</button>
+            <button class="btn" id="refill-btn" onclick="sendCommand('refill_on')">Rabbocco</button>
+            <button class="btn" id="dose-btn" aria-expanded="false" aria-controls="dose-panel" onclick="toggleDosePanel()">Dose…</button>
+        </div>
+        <ol class="phases" id="phases" aria-label="Fasi del ciclo"></ol>
     </div>
 
-    <!-- KPI CARDS -->
-    <div class="kpi-row" id="kpi-row"></div>
+    <!-- Avvisi persistenti: connessione persa, MCU muto, impianto in errore, guasti da riparare -->
+    <div id="error-container" class="alerts" role="alert" hidden></div>
 
-    <!-- TABS (generated by JS) -->
-    <div class="tabs" id="tabs-bar"></div>
+    <section class="dose-panel" id="dose-panel" aria-label="Dose manuale" hidden>
+        <label class="dose-dur">Durata
+            <input type="range" id="dose-duration" min="1" max="30" value="5" oninput="renderDosePanel()">
+            <output id="dose-duration-label">5 s</output>
+        </label>
+        <div class="dose-choice">
+            <button class="btn" id="btn-dose-ph_down" onclick="manualDose('ph_down')">pH Down</button>
+            <span class="hint" id="dose-gate-ph_down"></span>
+        </div>
+        <div class="dose-choice">
+            <button class="btn" id="btn-dose-nutrients" onclick="manualDose('nutrients')">Nutrienti</button>
+            <span class="hint" id="dose-gate-nutrients"></span>
+        </div>
+        <p class="dose-feedback" id="dose-feedback" role="status" aria-live="polite"></p>
+    </section>
 
-    <!-- CHART TABS (generated by JS) -->
-    <div class="main-content" id="charts-root"></div>
+    <main>
 
+    <!-- ============ CONTROLLO ============ -->
+    <div class="view console" id="view-controllo">
+        <section class="panel signals">
+            <div class="panel-head">
+                <h2>Segnali e pompe</h2>
+                <button class="btn phone-only" id="chart-btn" onclick="toggleChart()" aria-expanded="false">Mostra il grafico</button>
+                <div class="seg" id="periods" role="group" aria-label="Periodo"></div>
+                <button class="btn btn-quiet" id="csv-btn" onclick="exportPeriodCSV()">CSV</button>
+            </div>
+            <dl class="readout" id="readout" aria-label="Valori al cursore"></dl>
+            <div class="signals-box"><canvas id="signals-canvas" tabindex="0" role="img"
+                aria-label="Andamento di pH, EC e temperatura con le accensioni delle pompe. Frecce sinistra e destra per spostare il cursore."></canvas></div>
+            <p class="hint" id="signals-note" role="status"></p>
+        </section>
+
+        <aside class="side">
+            <section class="panel reg" data-reg="ph" data-q="ph"></section>
+            <section class="panel reg" data-reg="ec" data-q="ec"></section>
+            <section class="panel plant">
+                <h2>Impianto</h2>
+                <p class="why" id="plant-why" hidden></p>
+                <dl class="rows">
+                    <div><dt>Livello acqua</dt><dd id="pl-level">--</dd></div>
+                    <div><dt>Acqua di rabbocco</dt><dd id="pl-water">--</dd></div>
+                    <div><dt>Temperatura acqua</dt><dd id="pl-temp">--</dd></div>
+                    <div><dt>Pompe accese</dt><dd id="pl-pumps">--</dd></div>
+                    <div><dt>Batteria</dt><dd id="pl-batt">--</dd></div>
+                    <div><dt>Ultima lettura</dt><dd id="pl-age">--</dd></div>
+                </dl>
+                <details>
+                    <summary>Batteria e scheda</summary>
+                    <dl class="rows">
+                        <div><dt>Tensione</dt><dd id="batt-voltage">--</dd></div>
+                        <div><dt>Corrente</dt><dd id="batt-current">--</dd></div>
+                        <div><dt>Potenza</dt><dd id="batt-power">--</dd></div>
+                        <div><dt>Capacità</dt><dd id="batt-cap">--</dd></div>
+                        <div><dt>Salute (SOH)</dt><dd id="batt-soh">--</dd></div>
+                        <div><dt>Cicli</dt><dd id="batt-cycles">--</dd></div>
+                        <div><dt>Dato batteria</dt><dd id="batt-updated">--</dd></div>
+                        <div><dt>Scheda accesa da</dt><dd id="sys-uptime">--</dd></div>
+                        <div><dt>Lettura sonde ogni</dt><dd id="sys-interval">--</dd></div>
+                    </dl>
+                </details>
+            </section>
+        </aside>
+
+        <section class="panel log">
+            <div class="panel-head">
+                <h2>Registro</h2>
+                <label class="inline">Mostra
+                    <select id="log-filter" onchange="renderLog()">
+                        <option value="">tutto</option>
+                        <option value="dose">dosi</option>
+                        <option value="irrigation">irrigazioni e scarico</option>
+                        <option value="mix">ricircolo</option>
+                        <option value="water">rabbocchi</option>
+                        <option value="error">errori</option>
+                    </select>
+                </label>
+                <span class="hint">Ultimi 7 giorni. Tocca un'ora per portarci il cursore.</span>
+            </div>
+            <div class="table-scroll log-scroll" tabindex="0" role="region" aria-label="Registro eventi">
+                <table class="data-table">
+                    <thead><tr><th>Ora</th><th>Evento</th><th class="num">Durata</th><th>Dettaglio</th></tr></thead>
+                    <tbody id="log-tbody"></tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <!-- ============ ANALISI DOSI ============ -->
+    <div class="view sheet" id="view-dosi" hidden>
+        <section class="panel full">
+            <div class="panel-head">
+                <h2>Effetto delle dosi</h2>
+                <div class="seg" id="dose-days" role="group" aria-label="Periodo">
+                    <button data-days="7">7 g</button>
+                    <button data-days="30" aria-pressed="true">30 g</button>
+                    <button data-days="60">60 g</button>
+                </div>
+            </div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>Pompa</th><th class="num">Dosi</th><th class="num">ml totali</th><th class="num">ml per dose</th>
+                        <th class="num">Effetto per dose</th><th class="num">Effetto per 10 ml</th><th class="num">In fascia dopo</th><th class="num">Ogni</th></tr></thead>
+                    <tbody id="dose-summary"></tbody>
+                </table>
+            </div>
+            <p class="hint">Effetto = lettura dopo la miscelazione meno lettura prima. L'irrigazione successiva ne sposta ancora una parte, perché nei vasi resta acqua più vecchia.</p>
+        </section>
+        <section class="panel" data-q="ph">
+            <h2>pH Down: ml e variazione di pH</h2>
+            <div class="scatter-box"><canvas id="scatter-ph_down" role="img" aria-label="Variazione di pH per ogni dose, in funzione dei ml"></canvas></div>
+        </section>
+        <section class="panel" data-q="ec">
+            <h2>Nutrienti: ml e variazione di EC</h2>
+            <div class="scatter-box"><canvas id="scatter-nutrients" role="img" aria-label="Variazione di EC per ogni dose, in funzione dei ml"></canvas></div>
+        </section>
+        <section class="panel full">
+            <div class="panel-head">
+                <h2>Tutte le dosi</h2>
+                <label class="inline">Pompa
+                    <select id="dose-filter" onchange="renderDosingTable()">
+                        <option value="">tutte</option>
+                        <option value="ph_down">pH Down</option>
+                        <option value="nutrients">nutrienti</option>
+                    </select>
+                </label>
+            </div>
+            <div class="table-scroll tall" tabindex="0" role="region" aria-label="Elenco dosi">
+                <table class="data-table">
+                    <thead><tr><th>Ora</th><th>Pompa</th><th class="num">ml</th>
+                        <th class="num">pH prima</th><th class="num">pH dopo</th><th class="num">Δ pH</th>
+                        <th class="num">EC prima</th><th class="num">EC dopo</th><th class="num">Δ EC</th>
+                        <th>Esito</th><th>Origine</th></tr></thead>
+                    <tbody id="dosing-tbody"></tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <!-- ============ LIQUIDI ============ -->
+    <div class="view" id="view-liquidi" hidden>
+        <div id="consumption-alerts" class="notes"></div>
+        <div class="sheet" id="liquids-cards"></div>
+        <div class="sheet">
+            <section class="panel" data-q="ph">
+                <h2>Consumo pH Down, 30 giorni</h2>
+                <div class="scatter-box"><canvas id="cons-chart-ph_down" role="img" aria-label="Consumo giornaliero di pH Down e previsione"></canvas></div>
+            </section>
+            <section class="panel" data-q="ec">
+                <h2>Consumo nutrienti, 30 giorni</h2>
+                <div class="scatter-box"><canvas id="cons-chart-nutrients" role="img" aria-label="Consumo giornaliero di nutrienti e previsione"></canvas></div>
+            </section>
+            <section class="panel">
+                <h2>Vasca</h2>
+                <div class="field"><label for="liq-tank-volume">Volume (L)</label><input type="number" step="0.1" min="1" id="liq-tank-volume"></div>
+                <p class="hint" id="liq-tank-hint"></p>
+                <button class="btn btn-save" onclick="saveTankVolume()">Salva volume</button>
+            </section>
+            <section class="panel">
+                <h2>Ricariche registrate, 30 giorni</h2>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>Ora</th><th>Bottiglia</th></tr></thead>
+                        <tbody id="refill-tbody"></tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <!-- ============ TARATURA ============ -->
+    <div class="view" id="view-taratura" hidden>
+        <section class="panel strip">
+            <h2>Regolatori</h2>
+            <span class="badge" id="pid-master-badge">--</span>
+            <label class="check"><input type="checkbox" id="pid-enabled-cb" onchange="togglePidEnabled()"> PID attivo: decide lui quanto dosare</label>
+            <label class="check"><input type="checkbox" id="pid-ultra-cb" onchange="toggleUltraConservative()"> Prudente: Kp, Ki e dose massima dimezzati</label>
+            <button class="btn" onclick="resetPidLockouts()">Togli i blocchi</button>
+        </section>
+        <div class="sheet" id="pid-cards"></div>
+        <h2 class="sheet-title">Portata delle pompe</h2>
+        <div class="sheet" id="pump-cards"></div>
+        <h2 class="sheet-title">Sonde</h2>
+        <div class="sheet">
+            <section class="panel">
+                <h2>pH</h2>
+                <dl class="rows">
+                    <div><dt>Segnale adesso</dt><dd id="raw-ph_mv">--</dd></div>
+                    <div><dt>Valore letto</dt><dd id="raw-ph">--</dd></div>
+                </dl>
+                <p class="hint">La taratura a due punti sta nel file phdata.txt della scheda. Il segnale in mV serve a rifarla con le soluzioni campione.</p>
+            </section>
+            <section class="panel">
+                <h2>EC</h2>
+                <dl class="rows">
+                    <div><dt>Segnale adesso</dt><dd id="raw-ec_v">--</dd></div>
+                    <div><dt>Valore letto</dt><dd id="raw-ec">--</dd></div>
+                </dl>
+                <div class="field"><label for="cfg-ec-cal-v0">Tensione a 0 mS/cm (V)</label><input type="number" step="0.01" id="cfg-ec-cal-v0"></div>
+                <div class="field"><label for="cfg-ec-cal-vref">Tensione nella soluzione nota (V)</label><input type="number" step="0.01" id="cfg-ec-cal-vref"></div>
+                <div class="field"><label for="cfg-ec-cal-ref">EC della soluzione nota (mS/cm)</label><input type="number" step="0.01" min="0" id="cfg-ec-cal-ref"></div>
+                <div class="field"><label for="cfg-ec-cal-tcoef">Correzione per °C (0 = spenta)</label><input type="number" step="0.001" min="0" max="0.05" id="cfg-ec-cal-tcoef"></div>
+                <button class="btn btn-save" onclick="saveConfig('ec_cal')">Salva taratura EC</button>
+            </section>
+            <section class="panel full">
+                <h2>Livello vasca a ultrasuoni</h2>
+                <div class="fields">
+                    <div class="field"><label for="cfg-level-enabled">Sensore attivo</label><input type="checkbox" id="cfg-level-enabled"></div>
+                    <div class="field"><label for="cfg-refill-distance">Rabbocca se distanza ≥ (cm)</label><input type="number" step="0.5" min="0" id="cfg-refill-distance"></div>
+                    <div class="field"><label for="cfg-full-distance">Piena se distanza ≤ (cm)</label><input type="number" step="0.5" min="0" id="cfg-full-distance"></div>
+                    <div class="field"><label for="cfg-tank-empty">Vasca vuota a (cm)</label><input type="number" step="0.5" min="0" id="cfg-tank-empty"></div>
+                    <div class="field"><label for="cfg-tank-full">Vasca piena a (cm)</label><input type="number" step="0.5" min="0" id="cfg-tank-full"></div>
+                    <div class="field"><label for="cfg-level-median">Letture per la mediana</label><input type="number" step="1" min="1" id="cfg-level-median"></div>
+                </div>
+                <p class="hint">La distanza cresce quando la vasca si svuota: rabbocco maggiore di piena, vuota maggiore di piena.</p>
+                <button class="btn btn-save" onclick="saveConfig('level')">Salva livello vasca</button>
+            </section>
+        </div>
+    </div>
+
+    <!-- ============ CONFIGURAZIONE ============ -->
+    <div class="view sheet" id="view-config" hidden>
+        <section class="panel">
+            <h2>Soglie</h2>
+            <div class="field"><label for="cfg-ph-min">pH minimo</label><input type="number" step="0.1" id="cfg-ph-min"></div>
+            <div class="field"><label for="cfg-ph-max">pH massimo</label><input type="number" step="0.1" id="cfg-ph-max"></div>
+            <div class="field"><label for="cfg-ec-min">EC minima (mS/cm)</label><input type="number" step="0.1" id="cfg-ec-min"></div>
+            <div class="field"><label for="cfg-ec-max">EC massima (mS/cm)</label><input type="number" step="0.1" id="cfg-ec-max"></div>
+            <div class="field"><label for="cfg-interval">Lettura sonde ogni (s)</label><input type="number" step="1" id="cfg-interval"></div>
+            <p class="hint">L'obiettivo dei regolatori è il centro della fascia.</p>
+            <button class="btn btn-save" onclick="saveConfig('thresholds')">Salva soglie</button>
+        </section>
+        <section class="panel">
+            <h2>Durate</h2>
+            <div class="field"><label for="cfg-irrigation-sec">Irrigazione (s)</label><input type="number" step="1" min="10" id="cfg-irrigation-sec"></div>
+            <div class="field"><label for="cfg-drain-wait-sec">Scarico (s)</label><input type="number" step="1" min="10" id="cfg-drain-wait-sec"></div>
+            <div class="field"><label for="cfg-recirculation-sec">Ricircolo (s)</label><input type="number" step="1" min="10" id="cfg-recirculation-sec"></div>
+            <div class="field"><label for="cfg-dosing-sec">Dose a PID spento (s)</label><input type="number" step="1" min="1" id="cfg-dosing-sec"></div>
+            <div class="field"><label for="cfg-mixing-sec">Miscelazione (s)</label><input type="number" step="1" min="10" id="cfg-mixing-sec"></div>
+            <div class="field"><label for="cfg-refill-timeout-sec">Rabbocco, tempo massimo (s)</label><input type="number" step="1" min="10" id="cfg-refill-timeout-sec"></div>
+            <div class="field"><label for="cfg-water-off">Acqua di rabbocco chiusa</label><input type="checkbox" id="cfg-water-off"></div>
+            <p class="hint">Per l'inverno: con l'acqua chiusa il livello basso non blocca l'impianto, che continua a irrigare e dosare. Se resta basso troppo a lungo (<span id="cfg-low-max">72</span> ore) si ferma, per non far girare le pompe a secco.</p>
+            <button class="btn btn-save" onclick="saveConfig('timings')">Salva durate</button>
+        </section>
+        <section class="panel">
+            <h2>Orari di irrigazione</h2>
+            <p class="hint">Tocca un'ora per accenderla o spegnerla.</p>
+            <div class="hours" id="schedule-hours"></div>
+            <button class="btn btn-save" onclick="saveSchedule()">Salva orari</button>
+        </section>
+        <section class="panel">
+            <h2>Prova delle pompe</h2>
+            <p class="hint">Accende una pompa e la spegne da sola. Solo con l'impianto a riposo; Ferma tutto interrompe la prova.</p>
+            <div class="seg" id="test-durations" role="group" aria-label="Durata della prova"></div>
+            <div id="pump-test-list"></div>
+            <p class="hint" id="ptest-status" role="status" aria-live="polite"></p>
+        </section>
+        <section class="panel full">
+            <h2>Esporta i dati</h2>
+            <div class="export">
+                <span class="hint">Periodo</span>
+                <div class="seg" id="export-days" role="group" aria-label="Periodo da esportare">
+                    <button data-v="1">1 g</button><button data-v="7">7 g</button><button data-v="14" aria-pressed="true">14 g</button><button data-v="30">30 g</button><button data-v="90">90 g</button><button data-v="365">1 anno</button>
+                </div>
+                <span class="hint">Un valore ogni</span>
+                <div class="seg" id="export-aggr" role="group" aria-label="Passo dei dati">
+                    <button data-v="1m">1 min</button><button data-v="5m" aria-pressed="true">5 min</button><button data-v="15m">15 min</button><button data-v="1h">1 h</button><button data-v="6h">6 h</button>
+                </div>
+            </div>
+            <p class="hint">Letture, stato dell'impianto, dosi e ricariche delle bottiglie in un file CSV.</p>
+            <button class="btn btn-save" id="export-btn" onclick="exportFullCSV()">Scarica CSV</button>
+        </section>
+    </div>
+
+    </main>
 </div>
 </body>
 </html>

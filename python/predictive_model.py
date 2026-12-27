@@ -78,9 +78,18 @@ def ts_to_ms(ts) -> Optional[int]:
     return None
 
 def _read_daily_sum(measure: str, days: int) -> list:
-    """[(ts_ms del mezzogiorno locale, somma), ...] crescente, solo i giorni con dosaggi."""
-    return [(int(datetime.datetime.combine(d, datetime.time(12), tz).timestamp() * 1000), ml)
-            for d, ml in sorted(_daily_by_local_date(measure, days).items())]
+    """[(ts_ms del mezzogiorno locale, somma), ...] crescente, dal primo giorno con dosaggi a
+    oggi. I giorni senza dosaggi valgono zero: saltandoli la tendenza univa tre giorni lontani
+    settimane e prevedeva 700 ml al giorno di nutrienti (27/12/2026)."""
+    by_day = _daily_by_local_date(measure, days)
+    if not by_day:
+        return []
+    d, today, out = min(by_day), datetime.datetime.now(tz).date(), []
+    while d <= max(today, max(by_day)):
+        noon = datetime.datetime.combine(d, datetime.time(12), tz)
+        out.append((int(noon.timestamp() * 1000), by_day.get(d, 0.0)))
+        d += datetime.timedelta(days=1)
+    return out
 
 
 def _linear_regression(daily_values: list) -> Optional[dict]:
@@ -192,9 +201,8 @@ def estimate_autonomy(bottle_id: str, current_level_ml: float,
     daily = [ml for _, ml in rows]
     if not daily:
         return None
-    # I giorni senza dosaggi non hanno bucket: sono consumo zero, non dati
-    # mancanti: senza, una settimana con un solo giorno di correzioni dava
-    # un'autonomia pessimista.
+    # Anche i giorni prima del primo dosaggio della finestra sono consumo zero: senza, una
+    # settimana con un solo giorno di correzioni dava un'autonomia pessimista.
     daily += [0.0] * (days_window - len(daily))
     # Diviso per la finestra: i bucket sono uno in più, il primo e l'ultimo sono parziali.
     avg = sum(daily) / days_window
@@ -372,3 +380,15 @@ def dose_efficacy(bottle_id: str, days: int = 30) -> dict:
         "k_per_ml_sigma": round(statistics.pstdev(ks), 5) if len(ks) > 1 else 0.0,
         "cycles": cycles[-50:],  # ultime 50 per non sforare payload
     }
+
+
+if __name__ == "__main__":
+    # Tre giorni di dosi lontani tra loro: quelli in mezzo e oggi valgono zero
+    _today = datetime.datetime.now(tz).date()
+    _daily_by_local_date = lambda measure, days: {   # noqa: E731
+        _today - datetime.timedelta(days=n): ml for n, ml in ((19, 250.0), (18, 400.0), (1, 360.0))}
+    _s = consumption_series("nutrients", 30)
+    assert [h["ml"] for h in _s["history"]] == [250.0, 400.0] + [0.0] * 16 + [360.0, 0.0]
+    assert _s["avg_ml_per_day"] == 50.5 and max(f["ml"] for f in _s["forecast"]) < 100
+    assert estimate_autonomy("nutrients", 101, 20)["days_remaining"] == 2.0
+    print("predictive_model self-check OK")

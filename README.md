@@ -15,7 +15,7 @@
 
 [Cosa fa](#cosa-fa) · [Interfaccia](#interfaccia) · [Sicurezza](#sicurezza) · [Come funziona](#come-funziona) · [Hardware](#hardware) · [Provalo](#provalo-senza-hardware) · [Documentazione](#documentazione)
 
-<img src="docs/assets/dashboard.png" alt="Dashboard: stato della FSM, comandi, letture e grafici di pH ed EC con i marcatori dei dosaggi" width="100%" />
+<img src="docs/assets/dashboard.png" alt="Pagina Controllo: stato e comandi, pH, EC e temperatura allineati alle accensioni delle pompe, regolatori con il motivo di ogni mancata dose" width="100%" />
 
 </div>
 
@@ -27,15 +27,15 @@ Gira su un impianto vero: una vasca da 60 litri che alimenta vasi olandesi, con 
 
 **Controllo della soluzione**
 - **pH ed EC** corretti in automatico, con un PID per grandezza: prima l'EC, poi il pH. Dopo ogni dose c'è un `MIXING` a ricircolo e una lettura di controllo.
-- **Irrigazione** nelle ore scelte, **ricircolo** orario, **rabbocco** a impulsi con galleggiante o sensore a ultrasuoni. Se d'inverno chiudi l'acqua, con l'opzione **Acqua di rabbocco chiusa** (System) il livello basso non blocca più l'impianto.
+- **Irrigazione** nelle ore scelte, **ricircolo** orario, **rabbocco** a impulsi con galleggiante o sensore a ultrasuoni. Se d'inverno chiudi l'acqua, con l'opzione **Acqua di rabbocco chiusa** (Configurazione) il livello basso non blocca più l'impianto.
 
 **Monitoraggio**
-- **Dashboard in tempo reale**: grafici da un'ora a un anno, con i marcatori di dosi, rabbocchi e irrigazioni; export CSV.
+- **Postazione di controllo in tempo reale**: pH, EC, temperatura e pompe sulla stessa linea del tempo, da un'ora a un anno, e il motivo per cui una dose non parte; export CSV.
 - **Storico di un anno** su database time-series.
 - **Inventario dei liquidi**: livello delle bottiglie, consumo, autonomia stimata, effetto misurato di ogni dose.
 
 **Sul campo**
-- **Vista telefono** da usare con una mano: stato e STOP ALL sempre in alto. Si aggiunge alla schermata Home dell'iPhone.
+- **Vista telefono** da usare con una mano: stato e Ferma tutto sempre in alto. Si aggiunge alla schermata Home dell'iPhone.
 - **Batteria LiTime** letta via Bluetooth (opzionale).
 - **Anche senza rete**: l'ora arriva dall'RTC con batteria tampone.
 
@@ -43,12 +43,12 @@ Gira su un impianto vero: una vasca da 60 litri che alimenta vasi olandesi, con 
 
 <table>
   <tr>
-    <td width="26%" valign="top"><img src="docs/assets/phone.png" alt="Vista telefono: stato e STOP ALL in alto, letture, comandi e grafico pH" /></td>
-    <td valign="top"><img src="docs/assets/dosing.png" alt="Scheda Dosing: statistiche dei dosaggi, dosaggio manuale e bottiglie" /><br /><br /><img src="docs/assets/system.png" alt="Scheda System: stato, soglie pH/EC, calibrazione EC e temporizzazioni" /></td>
+    <td width="26%" valign="top"><img src="docs/assets/phone.png" alt="Vista telefono: stato e Ferma tutto in alto, comandi e regolatori" /></td>
+    <td valign="top"><img src="docs/assets/dosing.png" alt="Analisi dosi: ml, effetto misurato e valori prima e dopo ogni dose" /><br /><br /><img src="docs/assets/system.png" alt="Taratura: parametri dei due regolatori PID e portata delle pompe" /></td>
   </tr>
   <tr>
     <td align="center"><sub>Telefono</sub></td>
-    <td align="center"><sub>Scheda Dosing (dosaggi e bottiglie) e scheda System (soglie e taratura)</sub></td>
+    <td align="center"><sub>Analisi dosi e Taratura</sub></td>
   </tr>
 </table>
 
@@ -166,7 +166,7 @@ pip install -r requirements_sim.txt
 SIM_MODE=1 SIM_PORT=5001 python3 main.py
 ```
 
-La UI è su `http://localhost:5001`. `python3 evals/sim_eval.py` prova la macchina a stati in otto scenari, guasti del bridge compresi (`--fast` per i soli controlli statici). `config_manager.py`, `command_guard.py`, `pid_controller.py`, `dose_log.py`, `fsm_log.py` e `litime_battery.py` hanno un self-check che si lancia con `python3 <file>`.
+La UI è su `http://localhost:5001`. `python3 evals/sim_eval.py` prova la macchina a stati in dieci scenari, guasti del bridge compresi (`--fast` per i soli controlli statici). `config_manager.py`, `command_guard.py`, `pid_controller.py`, `dose_log.py`, `fsm_log.py` e `litime_battery.py` hanno un self-check che si lancia con `python3 <file>`.
 
 ## Installazione sulla board
 
@@ -227,4 +227,4 @@ Arduino per l'UNO Q, App Lab e il Bridge RPC; DFRobot per il driver del sensore 
 
 Puoi usarlo, modificarlo e condividerlo per scopi non commerciali: uso personale, hobby, studio, ricerca, scuole ed enti no-profit. L'uso commerciale, compreso coltivare per vendere con questo controller, non è permesso senza un accordo a parte.
 
-I componenti di terzi restano con le loro licenze: Chart.js, chartjs-plugin-annotation, socket.io e il driver `DFRobot_PH.py` (MIT), i font Open Sans e Roboto Mono (SIL OFL, in `assets/fonts/`), le immagini Arduino (MPL-2.0, con il file `.license` accanto).
+I componenti di terzi restano con le loro licenze: Chart.js, socket.io e il driver `DFRobot_PH.py` (MIT), i font Open Sans e Roboto Mono (SIL OFL, in `assets/fonts/`), le immagini Arduino (MPL-2.0, con il file `.license` accanto).
