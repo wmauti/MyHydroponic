@@ -47,7 +47,19 @@ Non è una password: chi è nella tua rete può comunque comandare l'impianto. L
 | GET | `/api/chart_events/{days}` | Eventi per il registro e i grafici: dosaggi (pompa, ml, sorgente, pH ed EC prima e dopo), rabbocchi, irrigazioni (max 30 gg) |
 | GET | `/api/dosaggio` `/{days?}` | Storico dosaggi con pH/EC before/after |
 | GET | `/api/refills` `/{days?}` | Storico ricariche bottiglie (event-log) |
-| GET | `/api/export_csv` `/{days?}/{aggr?}` | Export CSV delle serie dal DB |
+| GET | `/api/export_csv` `/{days?}/{aggr?}` | Export CSV: letture e stato dal DB, dosi e ricariche dai registri (colonne sotto) |
+
+Colonne del CSV, una riga per finestra, orari in UTC:
+
+| Colonna | Significato |
+|---|---|
+| `temp_c`, `ec_ms`, `ph_value`, `ph_mv`, `level`, `level_cm` | Media della finestra. `level`: 1 = sopra il galleggiante |
+| `fsm_state`, `fsm_entered` | Stato a fine finestra e stati in cui è entrato durante la finestra |
+| `ph_down_ml`, `nutrients_ml` | ml dosati, nella riga in cui si chiude il ciclo (dose + mescolamento). Una dose interrotta da STOP ALL non compare |
+| `ph_before`, `ph_after`, `ec_before`, `ec_after` | Letture prima e dopo quella dose. Con più dosi nella finestra: prima della prima, dopo dell'ultima |
+| `dose_source`, `is_dosing_ph`, `is_dosing_ec`, `is_manual` | Origine e tipo della dose |
+| `is_refilling` | Rabbocco d'acqua in vasca |
+| `bottle_refill` | Bottiglia ricaricata (`ph_down`, `nutrients`) |
 
 ## Liquidi e PID
 

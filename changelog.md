@@ -8,6 +8,7 @@
 - **Dose manuale con acqua chiusa**: la pagina la bloccava per livello basso anche quando il server l'accettava.
 - **Dopo un salvataggio** si rileggono solo i campi salvati: prima si perdeva ciò che si stava scrivendo negli altri riquadri.
 - **Previsione dei consumi**: i giorni senza dosi contano zero. Saltandoli prevedeva 700 ml al giorno di nutrienti.
+- **Export CSV**: a ogni dose risultavano dosati sia acido sia nutrienti, senza ml. Ora ci sono ml per pompa e pH ed EC prima e dopo; `is_refilling` segna il rabbocco d'acqua, `bottle_refill` la ricarica di una bottiglia. Il registro delle dosi tiene 400 giorni (erano 60).
 - **Telefono**: il grafico si apre a richiesta e solo allora si scarica lo storico.
 - **Colori**: fondo neutro (Grafite) e un codice fisso in ogni pagina: viola pH e acido, turchese EC e nutrienti, azzurro acqua. Verde, ambra e rosso dicono solo come va.
 - **Buchi nello storico** visibili come buchi. Tolto il plugin annotation di Chart.js.

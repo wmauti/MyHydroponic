@@ -5,8 +5,8 @@ Stesso pattern di fsm_log: le ricariche sono eventi rari (una ogni
 settimane), ma /api/refills le ricostruiva scandendo bucket da 1 minuto
 su tutto il periodo richiesto (10k+ bucket per 7 giorni, ad ogni
 richiesta). Qui vengono registrate quando avvengono e servite dalla
-memoria. Il DB resta la fonte per l'export CSV (le measure refill_*
-continuano ad essere scritte).
+memoria, export CSV compreso (le measure refill_* continuano ad essere
+scritte).
 
 Formato file (config/refill_history.json):
   {"events": [[ts_ms, "ph_down"], [ts_ms, "nutrients"], ...]}

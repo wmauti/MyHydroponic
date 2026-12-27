@@ -1204,57 +1204,42 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
         trans_ts = [t for t, _ in trans]
         aggr_ms = _EXPORT_AGGR_MIN[aggr] * 60_000
 
-        # Eventi alla stessa aggregazione dei sensori: le righe si allineano e il
-        # limit non tronca. Col "1m" fisso, da 14 giorni in su limit=20000 (ordine
-        # crescente, finestre vuote incluse) teneva solo i ~14 giorni più vecchi:
-        # colonne dosi/rabbocchi vuote, e centinaia di migliaia di finestre su Influx.
-        ev_by_ts = {}
-        def _add_ev(ts, key, val):
-            ev_by_ts.setdefault(ts, {"dose": [], "source": "", "refill": ""})
-            if key == "dose":     ev_by_ts[ts]["dose"].append(val)
-            elif key == "source": ev_by_ts[ts]["source"] = val
-            elif key == "refill": ev_by_ts[ts]["refill"] = val
+        # Dosi e ricariche dai registri, non dal DB: lì "prima" e "dopo" si scrivono per pH ed
+        # EC a ogni dose, senza pompa né ml, e l'acido non si distingueva dai nutrienti.
+        # Una dose sta tutta nella riga in cui si chiude il ciclo (dose + mescolamento).
+        doses = dose_log.history(days=d, now_ms=now_ms)[::-1]
+        refills = refill_log.history(days=d, now_ms=now_ms)[::-1]
+        dose_ts, refill_ts = [x["ts"] for x in doses], [x["ts"] for x in refills]
 
-        for meas, kind in (("dosing_ph_before", "ph_before"), ("dosing_ph_after", "ph_after"),
-                           ("dosing_ec_before", "ec_before"), ("dosing_ec_after", "ec_after")):
-            for s in (db.read_samples(measure=meas, start_from=start, aggr_window=aggr,
-                                      aggr_func="mean", limit=20000) or []):
-                if s[2] is not None and not math.isnan(s[2]):
-                    _add_ev(s[1], "dose", kind)
-        for s in (db.read_samples(measure="dose_source", start_from=start, aggr_window=aggr,
-                                  aggr_func="max", limit=20000) or []):
-            if s[2] is not None and not math.isnan(s[2]):
-                _add_ev(s[1], "source", "manual" if int(round(s[2])) == 1 else "auto")
-        for s in (db.read_samples(measure="refill_ph_down", start_from=start, aggr_window=aggr,
-                                  aggr_func="sum", limit=20000) or []):
-            if s[2] is not None and not math.isnan(s[2]) and s[2] > 0:
-                _add_ev(s[1], "refill", "ph_down")
-        for s in (db.read_samples(measure="refill_nutrients", start_from=start, aggr_window=aggr,
-                                  aggr_func="sum", limit=20000) or []):
-            if s[2] is not None and not math.isnan(s[2]) and s[2] > 0:
-                _add_ev(s[1], "refill", "nutrients")
+        def _num(v):
+            return "" if v is None else str(v)
 
-        all_ts = sorted(set(list(sensors.keys()) + list(ev_by_ts.keys())))
-        # Colonne booleane 0/1 derivate dagli eventi: più comode per analisi/plot
-        # (refill_event era quasi sempre vuota → sostituita da is_refilling).
         rows = ["timestamp,temp_c,ec_ms,ph_value,ph_mv,level,level_cm,fsm_state,"
-                "dosing_event,dose_source,is_dosing_ph,is_dosing_ec,is_refilling,is_manual,"
-                "fsm_entered"]
+                "ph_down_ml,nutrients_ml,ph_before,ph_after,ec_before,ec_after,"
+                "dose_source,is_dosing_ph,is_dosing_ec,is_refilling,is_manual,"
+                "bottle_refill,fsm_entered"]
         prev_ms = None
-        for ts in all_ts:
+        for ts in sorted(sensors):
             iso = str(ts).replace("+00:00", "Z")  # ts è già ISO da TimeSeriesStore
-            r = sensors.get(ts, {})
-            # ts di Influx = fine finestra: stato a fine finestra, entrati in (riga prima, ts]
+            r = sensors[ts]
+            # ts di Influx = fine finestra: stato a fine finestra, eventi in (riga prima, ts]
             ts_ms = predictive_model.ts_to_ms(ts)
-            fsm_cur = fsm_new = ""
+            fsm_cur, entered, dose, refill = "", [], [], []
             if ts_ms is not None:
+                since = prev_ms if prev_ms is not None else ts_ms - aggr_ms
+
+                def _window(times, items):
+                    return items[bisect.bisect_right(times, since):bisect.bisect_right(times, ts_ms)]
                 i = bisect.bisect_right(trans_ts, ts_ms)
-                lo = bisect.bisect_right(trans_ts, prev_ms if prev_ms is not None else ts_ms - aggr_ms)
                 fsm_cur = trans[i - 1][1] if i else ""
-                fsm_new = "|".join(n for _, n in trans[lo:i])
+                entered = [n for _, n in _window(trans_ts, trans)]
+                dose, refill = _window(dose_ts, doses), _window(refill_ts, refills)
                 prev_ms = ts_ms
-            ev = ev_by_ts.get(ts, {"dose": [], "source": "", "refill": ""})
-            dose = ev["dose"]
+            ml = {p: sum(x.get("ml") or 0 for x in dose if x.get("pump") == p)
+                  for p in ("ph_down", "nutrients")}
+            manual = any(x["source"] == "manual" for x in dose)
+            # Più dosi nella stessa finestra: ml sommati, "prima" della prima e "dopo" dell'ultima
+            first, last = (dose[0], dose[-1]) if dose else ({}, {})
             rows.append(",".join([
                 iso,
                 f"{r['temp_c']:.3f}"   if "temp_c"   in r else "",
@@ -1264,13 +1249,19 @@ def on_export_csv(days: str = "7", aggr: str = "5m"):
                 f"{r['float_ok']:.3f}" if "float_ok" in r else "",
                 f"{r['level_cm']:.1f}" if "level_cm" in r else "",
                 fsm_cur,
-                "|".join(dose),
-                ev["source"],
-                "1" if any(d.startswith("ph") for d in dose) else "0",
-                "1" if any(d.startswith("ec") for d in dose) else "0",
-                "1" if ev["refill"] else "0",
-                "1" if ev["source"] == "manual" else "0",
-                fsm_new,
+                f"{ml['ph_down']:.2f}",
+                f"{ml['nutrients']:.2f}",
+                _num(first.get("ph_before")),
+                _num(last.get("ph_after")),
+                _num(first.get("ec_before")),
+                _num(last.get("ec_after")),
+                ("manual" if manual else "auto") if dose else "",
+                "1" if ml["ph_down"] else "0",
+                "1" if ml["nutrients"] else "0",
+                "1" if "REFILLING" in (fsm_cur, *entered) else "0",
+                "1" if manual else "0",
+                "|".join(x["type"] for x in refill),
+                "|".join(entered),
             ]))
         return "\n".join(rows)
     except Exception as e:

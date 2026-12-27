@@ -10,7 +10,7 @@ osservati in campo:
     pairing scartando i NaN accoppiava quel before col primo after valido —
     anche di un giorno dopo (cicli fantasma "pH 7.1→6.0" mai avvenuti).
 Qui il ciclo viene registrato quando si chiude davvero (fine MIXING, dose
-reale), con i valori già noti alla FSM. Il DB resta la fonte per l'export CSV.
+reale), con i valori già noti alla FSM. È la fonte anche delle dosi nell'export CSV.
 
 Formato file (config/dose_history.json):
   {"events": [[ts_ms, {"ph_before": .., "ph_after": .., "ec_before": ..,
@@ -22,10 +22,9 @@ import threading
 
 import config_manager
 
-# 60 giorni, non 400 come refill_log: i dosaggi possono essere decine al
-# giorno e ogni record() riscrive l'intero JSON su eMMC — la UI guarda
-# 7-30 giorni e il DB resta la fonte completa per l'export CSV.
-RETENTION_DAYS = 60
+# Come refill_log: solo qui ci sono pompa e ml di ogni dose, e l'export arriva a un anno.
+# Ogni record() riscrive il JSON: ~150 byte a dose, mezzo MB a 10 dosi al giorno.
+RETENTION_DAYS = 400
 _RETENTION_MS = RETENTION_DAYS * 86_400_000
 
 _lock = threading.Lock()

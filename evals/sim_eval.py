@@ -291,6 +291,14 @@ def scenario_dosing():
         check(reached, "pH raggiunge la banda entro 300s",
               f"ultimo pH {samples[-1][1]:.2f}" if samples else "nessun campione")
 
+        with urllib.request.urlopen(f"http://127.0.0.1:{sim.port}/api/export_csv/1/1m", timeout=15) as r:
+            head, *lines = [x.split(",") for x in r.read().decode().splitlines()]
+        lines = [dict(zip(head, r)) for r in lines]
+        acid = [r for r in lines if r["is_dosing_ph"] == "1"]
+        check(acid and all(float(r["ph_down_ml"]) > 0 and r["ph_before"] and r["ph_after"] for r in acid)
+              and not any(r["is_dosing_ec"] == "1" for r in lines),
+              "CSV: dosi di acido con ml, prima e dopo, nessuna di nutrienti", f"{len(acid)} righe")
+
         # tenuta: altri 45s dopo il raggiungimento — resta in banda, no overshoot
         poll_states(sim, 45, samples=samples, states_seen=seen)
         tail = [s for s in samples if s[0] >= time.time() - 45]
