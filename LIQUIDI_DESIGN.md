@@ -142,7 +142,7 @@ consumo_giornaliero    = sum(ultimi N giorni) / N         (N = 7 default)
 giorni_residui         = current_level_ml / consumo_giornaliero
 ```
 
-Implementato in `liquids_manager.estimate_autonomy_days(bottle_id, days_window)`.
+Implementato in `predictive_model.estimate_autonomy(bottle_id, current_level_ml, days_window)`.
 
 ### Previsioni 24h / 7gg (Fase 2)
 
@@ -180,7 +180,6 @@ Già presente (Fase 1):
 
 Da aggiungere in Fase 2:
 
-- Measure `tank_irrigated_L` (volume cumulato irrigato per ciclo)
 - Tabella in-memory `consumption_forecast_cache` aggiornata ogni ora
 
 ---
@@ -314,7 +313,6 @@ Creato automaticamente al primo avvio con i default di `liquids_manager.DEFAULT_
       "pump_flow_ml_min": 30.0,
       "pump_flow_source": "default",
       "pump_calibrations": [],
-      "k_ph_per_ml": null,
       "notes": "Acido ortofosforico. Manipolare con guanti."
     },
     "nutrients": { "...analogo, in g/L empirico..." }
@@ -333,7 +331,7 @@ Nuove series introdotte in Fase 1:
 | `pump_flow_calib_<bid>` | float (ml/min) | ogni calibrazione utente | storico portata pompa |
 | `refill_<bid>` | bool=1 | ogni rabbocco (compat legacy) | conta rabbocchi, grafico |
 
-Le measure legacy (`refill_ph_down`, `refill_nutrients`) restano scritte da `on_refill()` (endpoint legacy) per non rompere la tabella già esistente in UI.
+Le measure legacy (`refill_ph_down`, `refill_nutrients`) restano scritte da `liquids_manager.record_refill()` per non rompere la tabella già esistente in UI.
 
 ---
 
@@ -342,9 +340,9 @@ Le measure legacy (`refill_ph_down`, `refill_nutrients`) restano scritte da `on_
 | Metodo | Path | Body / Param | Risposta |
 |---|---|---|---|
 | GET  | `/api/liquids` | — | snapshot completo: vasca + bottiglie + autonomia |
-| POST | `/api/liquids/config/{bottle_id}` | JSON: campi composizione + pompa | `{status: ok, bottle: {...}}` |
-| POST | `/api/liquids/refill/{bottle_id}` | JSON opzionale: nuova composizione | `{status: ok, bottle: {...}}` (livello reset al max) |
-| POST | `/api/liquids/pump_test/{pump}/{duration}` | path params | `{status: ok, pump, duration, next_step}` |
+| POST | `/api/liquids/config/{bottle_id}` | query params: campi composizione + pompa | `{status: ok, bottle: {...}}` |
+| POST | `/api/liquids/refill/{bottle_id}` | query params opzionali: nuova composizione | `{status: ok, bottle: {...}}` (livello reset al max) |
+| POST | `/api/pump_test/{pump}/{duration}` | path params | `{status: ok, pump, duration, next_step}` |
 | POST | `/api/liquids/pump_calibrate/{pump}/{duration}/{measured_ml}` | path params | `{status: ok, calibration: {..., new_pump_flow_ml_min}}` |
 | GET  | `/api/liquids/tank?volume_l=60&calibrated_l=...` | query params | `{status: ok, tank: {...}}` |
 
@@ -390,8 +388,8 @@ In Fase 1 non si apprende il coefficiente `k_ph_per_ml`. Quando attiveremo il PI
 
 1. Imposta vasca a 60 L noti, riempi con acqua "tipica" del tuo impianto.
 2. Lascia che il FSM faccia un dosaggio di prova con `DOSE_MAX_PER_CYCLE_ML` ridotto (es. 1 ml).
-3. Misura ΔpH dopo mixing → `k_ph_per_ml = ΔpH_misurato / 1 ml`.
-4. Ripeti 3 volte, salva la media in `bottles.ph_down.k_ph_per_ml`.
+3. Misura ΔpH dopo mixing → `k_ph_per_ml = ΔpH_misurato / 1 ml` (lo calcola già `/api/liquids/efficacy`).
+4. Ripeti 3 volte e usa la media.
 5. Stesso flow per `k_ec_per_ml`.
 
 Questi due coefficienti diventano il guadagno di base del PID, tarato sul tuo impianto specifico (alcalinità acqua + concentrazione bottiglie + volume vasca tutto incluso).
@@ -410,7 +408,7 @@ Quando pesi un misurino di Poly-Feed:
 
 In ordine consigliato:
 
-1. **Logging volume irrigato** — measure `tank_irrigated_L`. Necessario per "ml per litro acqua trattato".
+1. **Logging volume irrigato** — non fatto: serve un misuratore di portata per avere "ml per litro acqua trattato".
 2. **Grafico consumo 7/30 gg** + forecast lineare. UI: chart sotto le card.
 3. **Apprendimento coefficienti correttivi** `k_ph_per_ml`, `k_ec_per_ml` da log dosing_*_before/after esistenti.
 4. **PID** — implementa `python/pid_controller.py`, integra in FSM stato DOSING. Mantieni soglie attuali come fallback fino a tuning completato.

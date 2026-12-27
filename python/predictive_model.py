@@ -6,8 +6,7 @@ Implementa la sezione E del documento LIQUIDI_DESIGN.md.
 Algoritmi (deliberatamente semplici, spiegabili, senza ML pesante):
 
 1. **Consumo medio giornaliero** — somma di `dispense_ml_<bid>` aggregata 1d
-   sugli ultimi N giorni, divisa per N. (Già usato da
-   `liquids_manager.estimate_autonomy_days`; qui esponiamo la serie completa.)
+   sugli ultimi N giorni, divisa per N.
 
 2. **Regressione lineare semplice**
    y = a + b·x dove x = indice giorno (0..N-1), y = ml/giorno.
@@ -23,10 +22,6 @@ Algoritmi (deliberatamente semplici, spiegabili, senza ML pesante):
    ciclo) negli ultimi N giorni. Restituisce
    il coefficiente correttivo `k_ph_per_ml` / `k_ec_per_ml` empirico,
    utile a calibrare il guadagno del PID (sezione J Step 2 del doc).
-
-5. **Consumo per litro irrigato**
-   ml_per_L_acqua = dispense_totali / L_irrigati
-   Usa la measure `tank_irrigated_L` (introdotta in Fase 2).
 
 Non scriviamo nulla nel DB qui — sola lettura (l'efficacia legge dose_log). Il caching opzionale
 `consumption_forecast_cache` può essere fatto a livello chiamante.
@@ -59,7 +54,7 @@ def init(db) -> None:
 # Helpers
 # ============================================================================
 
-def _ts_to_ms(ts) -> Optional[int]:
+def ts_to_ms(ts) -> Optional[int]:
     """Normalizza il timestamp ritornato da read_samples in epoch-ms (int).
 
     Il MockTimeSeriesStore (SIM) ritorna già int ms, ma il TimeSeriesStore
@@ -83,36 +78,9 @@ def _ts_to_ms(ts) -> Optional[int]:
     return None
 
 def _read_daily_sum(measure: str, days: int) -> list:
-    """Legge `measure` aggregata in finestre da 1 giorno, somma. Ritorna
-    una lista [(ts_ms, value), ...] in ordine crescente, con value > 0 solo."""
-    if _db is None:
-        return []
-    try:
-        rows = _db.read_samples(
-            measure=measure,
-            start_from=f"-{int(days)}d",
-            aggr_window="1d",
-            aggr_func="sum",
-            limit=int(days) + 5,
-        ) or []
-    except Exception as e:  # noqa: BLE001
-        print(f"[FORECAST] read {measure} fail: {e}")
-        return []
-    out = []
-    for s in rows:
-        # s = (idx, ts, value)
-        if len(s) < 3:
-            continue
-        ts, val = s[1], s[2]
-        if val is None or (isinstance(val, float) and math.isnan(val)):
-            continue
-        if val < 0:
-            continue
-        ts_ms = _ts_to_ms(ts)
-        if ts_ms is None:
-            continue
-        out.append((ts_ms, float(val)))
-    return out
+    """[(ts_ms del mezzogiorno locale, somma), ...] crescente, solo i giorni con dosaggi."""
+    return [(int(datetime.datetime.combine(d, datetime.time(12), tz).timestamp() * 1000), ml)
+            for d, ml in sorted(_daily_by_local_date(measure, days).items())]
 
 
 def _linear_regression(daily_values: list) -> Optional[dict]:
@@ -225,11 +193,11 @@ def estimate_autonomy(bottle_id: str, current_level_ml: float,
     if not daily:
         return None
     # I giorni senza dosaggi non hanno bucket: sono consumo zero, non dati
-    # mancanti. Stessa correzione già fatta in liquids_manager.estimate_autonomy_days
-    # — senza, una settimana con un solo giorno di correzioni dava autonomia
-    # pessimista e le due stime in UI non coincidevano.
+    # mancanti: senza, una settimana con un solo giorno di correzioni dava
+    # un'autonomia pessimista.
     daily += [0.0] * (days_window - len(daily))
-    avg = sum(daily) / len(daily)
+    # Diviso per la finestra: i bucket sono uno in più, il primo e l'ultimo sono parziali.
+    avg = sum(daily) / days_window
     if avg <= 0:
         return None
     # Banda usando σ campionario (se >1 punto)
@@ -246,12 +214,9 @@ def estimate_autonomy(bottle_id: str, current_level_ml: float,
         "bottle_id": bottle_id,
         "current_level_ml": round(float(current_level_ml), 2),
         "avg_ml_per_day": round(avg, 2),
-        "sigma_ml_per_day": round(sigma, 3),
         "days_remaining": round(days_central, 1),
         "days_low": round(days_low, 1),
         "days_high": round(days_high, 1),
-        "samples_used": len(daily),
-        "window_days": days_window,
     }
 
 
@@ -275,7 +240,7 @@ def _daily_by_local_date(measure: str, days: int) -> dict:
     for s in rows:
         if len(s) < 3 or s[2] is None or (isinstance(s[2], float) and math.isnan(s[2])):
             continue
-        ts_ms = _ts_to_ms(s[1])
+        ts_ms = ts_to_ms(s[1])
         if ts_ms is None or s[2] < 0:
             continue
         d = datetime.datetime.fromtimestamp((ts_ms - 1_800_000) / 1000, tz).date()
@@ -330,36 +295,8 @@ def detect_anomaly(bottle_id: str, days_window: int = 7,
         "mu_baseline": round(mu, 2),
         "sigma_baseline": round(sigma, 2),
         "z_score": round(z, 2),
-        "z_threshold": float(z_threshold),
-        "direction": "high" if z > 0 else "low",
         "samples": active_days,
     }
-
-
-def consumption_per_liter_irrigated(bottle_id: str, days: int = 30) -> dict:
-    """ml di concentrato dispensato per litro di acqua irrigata, finestra N gg.
-
-    Richiede la measure `tank_irrigated_L` (volume cumulato in L).
-    Se assente, ritorna None nel campo `ml_per_l`.
-    """
-    days = max(1, min(int(days), 365))
-    # Disp totale dal periodo
-    rows_disp = _read_daily_sum(f"dispense_ml_{bottle_id}", days)
-    total_ml = sum(ml for _, ml in rows_disp)
-    rows_irr = _read_daily_sum("tank_irrigated_L", days)
-    total_l = sum(v for _, v in rows_irr)
-    out = {
-        "bottle_id": bottle_id,
-        "window_days": days,
-        "total_dispensed_ml": round(total_ml, 2),
-        "total_irrigated_l": round(total_l, 2),
-        "ml_per_l": None,
-        "samples_disp": len(rows_disp),
-        "samples_irr": len(rows_irr),
-    }
-    if total_l > 0:
-        out["ml_per_l"] = round(total_ml / total_l, 4)
-    return out
 
 
 # ============================================================================

@@ -1,6 +1,10 @@
+import copy
 import json
 import os
-import copy
+import threading
+import time
+
+_save_lock = threading.Lock()
 
 DEFAULT_CONFIG = {
     "thresholds": {
@@ -82,58 +86,96 @@ DEFAULT_CONFIG = {
     # Batteria LiTime via BLE (lato MPU/Linux; vedi litime_battery.py).
     # ble_name è specifico del singolo BMS — tararlo sul nome avvistato in scan.
     "battery": {
-        "enabled": True,
         "ble_name": "L-12100BNNH19-C00235",
-        "poll_sec": 3,
     },
     "timezone": "Europe/Rome",
 }
 
 
-def _deep_merge(base, override):
+def deep_merge(base, override):
     """Merge override dict into base dict (base has defaults, override fills holes)."""
     out = copy.deepcopy(base)
     for k, v in override.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
+            out[k] = deep_merge(out[k], v)
         else:
             out[k] = v
     return out
 
 
-def load_config(path="config.json"):
-    """Load config from path. If missing, writes defaults. If corrupt, returns defaults in-memory."""
+def set_aside(path, err):
+    """File illeggibile: lo rinomina, così i valori di fabbrica non ci finiscono scritti
+    sopra (calibrazioni e livelli perse per un refuso) e si recupera a mano. main.py
+    segnala in UI i file .rotto-* finché restano nella cartella."""
+    kept = f"{path}.rotto-{time.strftime('%Y%m%d-%H%M%S')}"
+    try:
+        os.replace(path, kept)
+        print(f"[config] {path} illeggibile ({err}): messo da parte in {kept}")
+    except OSError as e:
+        print(f"[config] {path} illeggibile ({err}) e non spostabile ({e})")
+
+
+def read_json(path):
+    """Oggetto JSON da disco, {} se il file manca. Illeggibile → messo da parte e {}."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("atteso un oggetto JSON")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as e:
+        set_aside(path, e)
+        return {}
+
+
+def load_config(path, defaults=DEFAULT_CONFIG):
+    """Config da disco sopra i default. Se il file manca lo crea."""
+    cfg = deep_merge(defaults, read_json(path))
     if not os.path.exists(path):
         print(f"[config] {path} non esiste, creo con default")
         try:
-            save_config(DEFAULT_CONFIG, path)
-        except (PermissionError, OSError) as e:
+            save_config(cfg, path)
+        except OSError as e:
             print(f"[config] impossibile creare {path} ({e}), uso default in-memory")
-        return copy.deepcopy(DEFAULT_CONFIG)
-    try:
-        with open(path, "r") as f:
-            loaded = json.load(f)
-        merged = _deep_merge(DEFAULT_CONFIG, loaded)
-        return merged
-    except (json.JSONDecodeError, ValueError, OSError) as e:
-        print(f"[config] {path} corrotto ({e}), uso default in-memory")
-        return copy.deepcopy(DEFAULT_CONFIG)
+    return cfg
 
 
-def save_config(cfg, path="config.json"):
-    """Atomic write: .tmp + os.replace."""
+def save_config(cfg, path, indent=2):
+    """Atomic write: .tmp + os.replace. Un crash a metà scrittura lasciava il file rotto.
+    Il lock serve ai salvataggi ravvicinati dalla UI: due thread sullo stesso .tmp, e il
+    secondo falliva con "NON salvato su disco"."""
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-    os.replace(tmp, path)
+    with _save_lock:
+        with open(tmp, "w") as f:
+            json.dump(cfg, f, indent=indent)
+        os.replace(tmp, path)
 
 
-def get(cfg, dotted_path, default=None):
-    """Safe nested lookup: get(cfg, 'thresholds.ph_min')."""
-    parts = dotted_path.split(".")
-    cur = cfg
-    for p in parts:
-        if not isinstance(cur, dict) or p not in cur:
-            return default
-        cur = cur[p]
-    return cur
+def _demo():
+    """Self-check: `python3 config_manager.py`."""
+    import tempfile
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "c.json")
+    assert load_config(p, {"a": {"x": 1, "y": 2}}) == {"a": {"x": 1, "y": 2}} and os.path.exists(p)
+    save_config({"a": {"x": 5}}, p)
+    assert load_config(p, {"a": {"x": 1, "y": 2}}) == {"a": {"x": 5, "y": 2}}
+    for bad in ('{"a": {"x": 5', '[1, 2]'):
+        with open(p, "w") as f:
+            f.write(bad)
+        assert load_config(p, {"a": 1}) == {"a": 1}
+        kept = [n for n in os.listdir(d) if ".rotto-" in n]
+        assert len(kept) == 1
+        with open(os.path.join(d, kept[0])) as f:
+            assert f.read() == bad          # l'originale è intatto
+        os.remove(os.path.join(d, kept[0]))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as pool:      # list(): rilancia l'eventuale errore di un thread
+        list(pool.map(lambda i: save_config({"a": i}, p), range(200)))
+    assert read_json(p).keys() == {"a"}
+    print("config_manager self-check OK")
+
+
+if __name__ == "__main__":
+    _demo()

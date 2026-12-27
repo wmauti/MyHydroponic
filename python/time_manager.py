@@ -17,7 +17,10 @@ def init(shared_bridge):
     global bridge
     bridge = shared_bridge
 
-MAX_RTC_DRIFT_SEC = 5 * 60
+# Tra un sync di rete e l'altro l'ora la dà l'RTC: lo scarto tollerato qui è l'errore della
+# FSM. Con 5 minuti irrigava 2 minuti prima (27/12/2026). Non meno di qualche secondo: il
+# DS1302 conta i secondi interi e la lettura passa dal bridge.
+MAX_RTC_DRIFT_SEC = 30
 NET_SYNC_INTERVAL_SEC = 10 * 60
 RTC_SYNC_INTERVAL_SEC = 60
 # Backoff dopo un sync internet fallito: senza questo, OGNI chiamata a

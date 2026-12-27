@@ -25,6 +25,9 @@
 # 5. WI-FI CADUTA E MAI RIPRESA — l'impianto non ne risente ma la board è irraggiungibile.
 #    Si riattiva una rete salvata a ogni giro finché non si collega.
 #
+# 6. DATABASE FERMO AD APP AVVIATA — l'app non se ne accorge (scrive in differita e non
+#    riceve errori) e lo storico si perde. Lo si riavvia al secondo giro.
+#
 # E avvisa di quello che deve fare una persona: bottiglie quasi vuote, batteria scarica,
 # pH o EC fuori soglia da ore. Sta qui e non nell'app (Arduino ha un brick telegram_bot)
 # perché così i messaggi partono anche ad app ferma, e il token resta fuori dal container.
@@ -43,6 +46,7 @@ PATH="$PATH:/usr/sbin:/sbin"
 
 # ponytail: default overridabili da env solo per poterci girare test-watchdog.sh sopra
 CONTAINER="${CONTAINER:-idroponica-main-1}"
+DB="${DB:-idroponica-dbstorage-influx-1}"
 API="${API:-http://localhost:7000/api/system_status}"
 WINDOW_SEC="${WINDOW_SEC:-300}"              # ultima lettura piu' vecchia di cosi' = bridge muto
 GRACE="${GRACE:-600}"                        # nessun intervento nei primi 10 min di uptime
@@ -61,10 +65,6 @@ PAUSE_FILE="${PAUSE_FILE:-/tmp/idro-watchdog-pause}"
 ENV_FILE="${ENV_FILE:-/etc/idro-watchdog.env}"
 BACKUP_STAMP="${BACKUP_STAMP:-/home/arduino/.idro-last-backup}"  # scritto dal Mac a backup riuscito
 BACKUP_MAX_AGE="${BACKUP_MAX_AGE:-259200}"   # 3 giorni senza backup fuori dalla board
-BOTTLE_LOW_PCT=15                            # col consumo di dicembre sono ~3 giorni di acido
-BATTERY_LOW_PCT=20                           # rientra sopra BATTERY_OK_PCT, non oscilla
-BATTERY_OK_PCT=30
-RANGE_SEC=10800                              # pH/EC fuori soglia da 3 ore di fila
 ALERT_REPEAT_SEC=86400                       # se resta così, lo ricorda una volta al giorno
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
@@ -129,12 +129,10 @@ do_reboot() {
 }
 
 # Riavvio completo dell'app, sketch compreso. Da arduino-app-cli 0.15 `app restart` rifà
-# solo i container cambiati, e con l'app bloccata non è cambiato niente: serve --force. Le
-# versioni prima non hanno quel flag, lo rifiutano senza toccare l'app e si passa al
-# comando di sempre, che lì è già un riavvio completo.
+# solo i container cambiati, e con l'app bloccata non è cambiato niente: serve --force.
 # ponytail: runuser non esiste sulla board, su da root non chiede password.
 restart_app() {
-	timeout 240 su -l arduino -c "arduino-app-cli app restart --force $APP_DIR || arduino-app-cli app restart $APP_DIR"
+	timeout 240 su -l arduino -c "arduino-app-cli app restart --force $APP_DIR"
 }
 
 # Fotografia del guasto, PRIMA di toccare qualcosa: dopo un riavvio le prove non ci sono
@@ -222,22 +220,15 @@ fi
 # riuscito scrive l'ora in $BACKUP_STAMP. Se smettono di arrivare (Mac spento, fuori da
 # Tailscale, job rotto) solo la board, sempre accesa, puo' accorgersene: lo storico dal
 # 24/09 al 05/10/2026 e' andato perso perche' l'ultimo backup aveva tre settimane e
-# nessuno lo sapeva. Stato e messaggi suoi, non notify_once: quello tiene una chiave
+# nessuno lo sapeva. Con alert e non notify_once: quello tiene una chiave
 # sola e alternandola con bridge/error manderebbe un messaggio ogni 5 minuti. Sta prima
 # dei rami guasto perche' quelli escono, e un ERROR di ore lo terrebbe zitto.
-bk=$(cat "$BACKUP_STAMP" 2>/dev/null || echo 0)
-case "$bk" in '' | *[!0-9]*) bk=0 ;; esac
+bk=$(num "$BACKUP_STAMP")
 if [ $((now - bk)) -gt "$BACKUP_MAX_AGE" ]; then
-	if [ ! -f "$STATE/backup_notified" ]; then
-		touch "$STATE/backup_notified"
-		if [ "$bk" -eq 0 ]; then age="nessun backup registrato"; else age="l'ultimo e' di $(((now - bk) / 86400)) giorni fa"; fi
-		log "backup fuori dalla board fermo: $age"
-		notify "💾 Backup dell'impianto fermo: $age. Lo storico esiste solo sulla board finche' il Mac non torna su Tailscale (o lancia board/backup-restore.sh backup)."
-	fi
-elif [ -f "$STATE/backup_notified" ]; then
-	rm -f "$STATE/backup_notified"
-	log "backup ripreso"
-	notify "✅ Backup dell'impianto ripreso." true
+	if [ "$bk" -eq 0 ]; then age="nessun backup registrato"; else age="l'ultimo e' di $(((now - bk) / 86400)) giorni fa"; fi
+	alert backup 1 0 "💾 Backup dell'impianto fermo: $age. Lo storico esiste solo sulla board finche' il Mac non torna su Tailscale (o lancia board/backup-restore.sh backup)."
+else
+	alert backup 0 0 "Backup dell'impianto ripreso."
 fi
 
 # ── guasto 3: Bluetooth bloccato → batteria non letta, ricarico il driver ────
@@ -351,6 +342,22 @@ fi
 
 rm -f "$STATE/fails"
 
+# ── guasto 6: database fermo ad app avviata → lo riavvio ────────────────────
+# Il container non ha una politica di riavvio e l'app resta su: senza questo i dati si
+# perderebbero fino al riavvio dopo. Solo dal secondo giro: il backup lo ferma per qualche
+# secondo, e riavviarlo in quel momento rovinerebbe l'archivio.
+db=$(docker inspect -f '{{.State.Health.Status}}' "$DB" 2>/dev/null)
+case "$db" in
+healthy) alert db 0 0 "Database dello storico di nuovo attivo." ;;
+?*)
+	if [ -f "$STATE/alert_db.since" ]; then
+		log "database $db da due giri: lo riavvio"
+		docker restart "$DB" >/dev/null 2>&1 || log "riavvio del database fallito"
+	fi
+	alert db 1 240 "🗄️ Database dello storico fermo: l'impianto continua, ma i dati non si salvano. Provo a riavviarlo da solo."
+	;;
+esac
+
 # ── guasto 2: FSM in ERROR → notifica, nessun rimedio automatico ────────────
 # Il dettaglio arriva già pronto dall'API (state_detail_full), lo stesso testo che la UI
 # mostra in tooltip: se cambia lì cambia anche qui, senza duplicare la spiegazione.
@@ -380,10 +387,12 @@ fsm_detail=$(printf '%s' "$fsm" | tail -n +2)
 ST="$status" SE="$(curl -s -m 15 "${API%/*}/current_sensors" 2>/dev/null)" \
 	LI="$(curl -s -m 15 "${API%/*}/liquids" 2>/dev/null)" \
 	WAS_LOW="$([ -f "$STATE/alert_battery.since" ] && echo 1)" \
-	python3 - "$BOTTLE_LOW_PCT" "$BATTERY_LOW_PCT" "$BATTERY_OK_PCT" "$RANGE_SEC" 2>>"$LOG" <<'EOF' |
-import json, os, sys
+	python3 - 2>>"$LOG" <<'EOF' |
+import json, os
 
-bottle_low, bat_low, bat_ok, range_sec = map(int, sys.argv[1:])
+# 15% = ~3 giorni di acido col consumo di dicembre. La batteria avvisa al 20% e rientra
+# sopra il 30%, così non oscilla. pH/EC: fuori soglia da 3 ore di fila.
+bottle_low, bat_low, bat_ok, range_sec = 15, 20, 30, 10800
 
 def load(name):
     try:
@@ -414,6 +423,12 @@ if bat.get("soc") is not None and (bat.get("age_sec") or 0) < 1800:
     is_low = bat["soc"] <= (bat_ok if os.environ["WAS_LOW"] else bat_low)
     out("battery", is_low, 0, f"🔋 Batteria scarica: {bat['soc']}%. Se si spegne, l'impianto si ferma."
         if is_low else f"Batteria risalita al {bat['soc']}%.")
+
+# Quello che l'app sa di sé e non può riparare: database fermo, sonda staccata, file rotto.
+for key, name in (("files", "File di configurazione"), ("database", "Database"), ("probe", "Sonde")):
+    if key in (st.get("alerts") or {}):
+        msg = st["alerts"][key]
+        out(key, bool(msg), 900, f"🛠️ {msg}" if msg else f"{name}: tornato a posto.")
 
 # Solo ad acqua chiusa: altrimenti il livello basso lo gestisce il rabbocco, e se non
 # riesce c'è l'avviso di ERROR. Due ore: dopo ogni irrigazione è basso finché non drena.

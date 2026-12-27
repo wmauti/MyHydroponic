@@ -1,6 +1,5 @@
 # Derivato da DFRobot_PH.py di DFRobot (https://github.com/DFRobot/DFRobot_PH,
 # python/raspberrypi/DFRobot_PH.py). Licenza MIT, Copyright (c) DFRobot Co.Ltd.
-import time
 import math
 
 _DEFAULT_NEUTRAL_VOLTAGE = 1500.0
@@ -39,7 +38,8 @@ class DFRobot_PH():
 
     def read_PH(self, voltage, temperature):
         """
-        Converte la tensione in valore pH con compensazione termica.
+        Converte la tensione in valore pH. `temperature` non è usata, come nel driver
+        originale: nessuna compensazione termica.
 
         Ritorna float('nan') se la tensione è invalida o la calibrazione
         è degenere (neutralVoltage == acidVoltage).
@@ -59,65 +59,3 @@ class DFRobot_PH():
         _phValue  = slope * (voltage - 1500.0) / 3.0 + intercept
         _phValue  = round(_phValue, 2)
         return _phValue
-
-    def calibration(self, voltage):
-        """Calibra con la soluzione tampone (pH 7.0 o pH 4.0)."""
-        if 1322 < voltage < 1678:
-            print(">>>Buffer Solution:7.0")
-            try:
-                with open(self._path, 'r') as f:
-                    flist = f.readlines()
-                # Assicura almeno 2 righe
-                while len(flist) < 2:
-                    flist.append('')
-                with open(self._path, 'w') as f:
-                    flist[0] = 'neutralVoltage=' + str(voltage) + '\n'
-                    f.writelines(flist)
-                self._neutralVoltage = float(voltage)
-                print(">>>PH:7.0 Calibration completed, Please enter Ctrl+C exit calibration in 5 seconds")
-                time.sleep(5.0)
-            except (FileNotFoundError, PermissionError, IndexError) as e:
-                print(f"[pH] calibrazione 7.0 fallita ({e})")
-
-        elif 1854 < voltage < 2210:
-            print(">>>Buffer Solution:4.0")
-            try:
-                with open(self._path, 'r') as f:
-                    flist = f.readlines()
-                while len(flist) < 2:
-                    flist.append('')
-                with open(self._path, 'w') as f:
-                    flist[1] = 'acidVoltage=' + str(voltage) + '\n'
-                    f.writelines(flist)
-                self._acidVoltage = float(voltage)
-                print(">>>PH:4.0 Calibration completed, Please enter Ctrl+C exit calibration in 5 seconds")
-                time.sleep(5.0)
-            except (FileNotFoundError, PermissionError, IndexError) as e:
-                print(f"[pH] calibrazione 4.0 fallita ({e})")
-
-        else:
-            print(">>>Buffer Solution Error Try Again<<<")
-
-    def reset(self):
-        """Reimposta i valori di calibrazione ai default."""
-        self._neutralVoltage = _DEFAULT_NEUTRAL_VOLTAGE
-        self._acidVoltage    = _DEFAULT_ACID_VOLTAGE
-        try:
-            with open(self._path, 'r') as f:
-                flist = f.readlines()
-            while len(flist) < 2:
-                flist.append('')
-            with open(self._path, 'w') as f:
-                flist[0] = 'neutralVoltage=' + str(self._neutralVoltage) + '\n'
-                flist[1] = 'acidVoltage='    + str(self._acidVoltage)    + '\n'
-                f.writelines(flist)
-            print(">>>Reset to default parameters<<<")
-        except (FileNotFoundError, PermissionError, IndexError) as e:
-            print(f"[pH] reset: ricreo phdata.txt da zero ({e})")
-            try:
-                with open(self._path, 'w') as f:
-                    f.write('neutralVoltage=' + str(self._neutralVoltage) + '\n')
-                    f.write('acidVoltage='    + str(self._acidVoltage)    + '\n')
-                print(">>>Reset to default parameters<<<")
-            except (PermissionError, OSError) as e2:
-                print(f"[pH] reset fallito, impossibile scrivere phdata.txt ({e2})")

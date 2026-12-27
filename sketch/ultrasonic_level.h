@@ -19,14 +19,9 @@
 //   - l'ultima distanza valida è messa in cache e ritornata da
 //     ultrasonic_getDistance() (−1.0 se non c'è lettura fresca).
 //
-// ⚠️ PORTA SERIALE — VERIFICARE PRIMA DELL'UPLOAD
-//   Su UNO Q `Serial1` è RISERVATO al router bridge MPU↔MCU: NON usarlo
-//   (causa deadlock del bridge). L'esempio R4 usava Serial1 sui pin 0/1;
-//   VERIFICATO (core arduino:zephyr:unoq 0.55.0): le righe sopra erano
-//   SBAGLIATE/invertite. Realta': Serial2 = lpuart1 (PG7/PG8 interni) =
-//   ROUTER BRIDGE -> MAI usarlo. Serial1 = usart1 (PB6/PB7 = D1/D0) =
-//   LIBERO -> e' QUI che va il sensore (vedi serials/arduino,router-serial
-//   nel variant overlay). Default corretto qui sotto: Serial1.
+// ⚠️ PORTA SERIALE (verificata sul core arduino:zephyr:unoq 0.55.0)
+//   Serial1 = usart1 (PB6/PB7 = D1/D0): libera, è quella del sensore.
+//   Serial2 = lpuart1 (PG7/PG8 interni): è il router bridge MPU↔MCU, MAI usarla.
 //
 // ⚠️ LIVELLI ELETTRICI — il sensore lavora a 5 V e il suo TX emette logica
 //   a 5 V. Il pin RX dell'MCU (STM32U585) è nel dominio 3.3 V e potrebbe
@@ -56,12 +51,11 @@
 
 // ---- INTERRUTTORE ABILITAZIONE ----------------------------------------
 // 0 = sensore ultrasuoni COMPLETAMENTE disattivato: ultrasonic_init() NON apre
-//     Serial2 e ultrasonic_loopUpdate() è un no-op. ultrasonic_getDistance()
+//     la seriale e ultrasonic_loopUpdate() è un no-op. ultrasonic_getDistance()
 //     resta -1.0 → Python usa il solo galleggiante (fallback già previsto).
 //     Serve a ISOLARE un eventuale hard-fault/boot-loop della USART su D0/D1:
-//     se con questo a 0 gli RPC del bridge tornano vivi, la causa era Serial2.
-// 1 = sensore attivo. Riabilitato: la porta è ora Serial1 (usart1, D0/D1),
-//     non più Serial2 (=bridge). Se servisse ri-diagnosticare, rimetti a 0.
+//     se con questo a 0 gli RPC del bridge tornano vivi, la causa era lì.
+// 1 = sensore attivo.
 #ifndef ULTRASONIC_ENABLED
 #  define ULTRASONIC_ENABLED    1
 #endif

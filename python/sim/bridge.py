@@ -57,15 +57,21 @@ class MockBridge:
         self._level_cm = float(os.environ.get("SIM_LEVEL_CM", 12.0))
         self._refill_broken = os.environ.get("SIM_REFILL_BROKEN") == "1"
         # Supervisore MCU (6a voce di get_sensor_data): SIM_CUTOFF_MASK (bit = ordine
-        # ACT_* dello sketch, 0x80 = failsafe) viene restituita UNA volta dopo
-        # SIM_CUTOFF_AT_SEC, non alla lettura di avvio: così la UI aperta la vede.
+        # ACT_* dello sketch, 0x80 = failsafe) scatta UNA volta dopo SIM_CUTOFF_AT_SEC, non
+        # alla lettura di avvio: così la UI aperta la vede. Si ripete fino a cut_ack.
         self._cutoff_mask = int(os.environ.get("SIM_CUTOFF_MASK", "0"), 0)
+        self._cut = 0
         self._cutoff_at = self._t0 + float(os.environ.get("SIM_CUTOFF_AT_SEC", 60))
         # Bridge a metà: da SIM_BRIDGE_MUTE_AT_SEC, per SIM_BRIDGE_MUTE_FOR_SEC, le letture
         # vanno in timeout ma i comandi arrivano ancora (risposte perse).
         _mute_at = os.environ.get("SIM_BRIDGE_MUTE_AT_SEC")
         self._mute_from = self._t0 + float(_mute_at) if _mute_at else None
         self._mute_for = float(os.environ.get("SIM_BRIDGE_MUTE_FOR_SEC", 60))
+
+        # SIM_LOST_REPLY="ph_down_on:2,refill_off:1": quelle RPC vengono ESEGUITE, ma le
+        # prime n risposte si perdono (timeout), come sulla board col bridge in crisi.
+        self._lost = {k: int(n) for k, n in (x.split(":") for x in
+                      os.environ.get("SIM_LOST_REPLY", "").split(",") if x)}
 
     # ── modello fisico ──────────────────────────────────────────────────
     def _update_physics(self):
@@ -117,7 +123,15 @@ e deriva naturale. Chiamato automaticamente da ogni RPC."""
         return f"[tank: pH={self._tank_ph:.2f} EC={self._tank_ec:.3f}]"
 
     # ── RPC entry point ─────────────────────────────────────────────────
-    def call(self, name, *args, **kwargs):
+    def call(self, name, *args, timeout=10):
+        out = self._call(name, *args)
+        if self._lost.get(name, 0) > 0:
+            self._lost[name] -= 1
+            time.sleep(timeout)
+            raise TimeoutError(f"Request '{name}' timed out after {timeout}s")
+        return out
+
+    def _call(self, name, *args):
         # evoluzione fisica ad ogni interazione (anche tra letture sensori)
         self._update_physics()
 
@@ -140,16 +154,18 @@ e deriva naturale. Chiamato automaticamente da ogni RPC."""
             # Ultrasuoni: distanza in cm + piccolo rumore di misura
             level_cm = self._level_cm + random.gauss(0, 0.15)
 
-            # Letta e azzerata come sull'MCU; gli attuatori tagliati smettono di agire.
-            cut = 0
             if self._cutoff_mask and time.time() >= self._cutoff_at:
-                cut, self._cutoff_mask = self._cutoff_mask, 0
+                self._cut, self._cutoff_mask = self._cutoff_mask, 0
                 for bit, attr in ((0, "_ph_down_on"), (1, "_nutrients_on"),
                                   (3, "_irrigation_on"), (4, "_refill_on")):
-                    if cut & (1 << bit):
+                    if self._cut & (1 << bit):
                         setattr(self, attr, False)
 
-            return [temp_c, ec_v, ph_mv, float_ok, round(level_cm, 1), float(cut)]
+            return [temp_c, ec_v, ph_mv, float_ok, round(level_cm, 1), float(self._cut)]
+
+        elif name == "cut_ack":
+            self._cut &= ~args[0]
+            return None
 
         # ── RTC ──────────────────────────────────────────────────────────
         elif name == "rtc_get_datetime":
@@ -230,9 +246,6 @@ e deriva naturale. Chiamato automaticamente da ogni RPC."""
 
         elif name == "oled_msg2":
             print(f"[SIM][OLED] msg2: {args[0] if args else ''}")
-            return None
-
-        elif name == "oled_clear_msg":
             return None
 
         elif name == "oled_push_sensors":

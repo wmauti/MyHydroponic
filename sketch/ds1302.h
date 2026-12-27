@@ -120,7 +120,7 @@ static void ds1302_start() {
     ds1302_writeReg(DS1302_SEC_REG, sec & ~DS1302_CH_BIT);
 }
 
-static DS1302_Time ds1302_read() {
+static DS1302_Time ds1302_read(bool retry = true) {
   DS1302_Time t;
   t.second = ds_bcd2dec(ds1302_readReg(DS1302_SEC_REG) & 0x7F);
   t.minute = ds_bcd2dec(ds1302_readReg(DS1302_MIN_REG));
@@ -128,6 +128,9 @@ static DS1302_Time ds1302_read() {
   t.day    = ds_bcd2dec(ds1302_readReg(DS1302_DATE_REG));
   t.month  = ds_bcd2dec(ds1302_readReg(DS1302_MON_REG));
   t.year   = 2000 + ds_bcd2dec(ds1302_readReg(DS1302_YEAR_REG));
+  // Minuto scattato durante la lettura: 12:59:59 poteva uscire 13:59:59. Si rilegge.
+  if (retry && ds_bcd2dec(ds1302_readReg(DS1302_SEC_REG) & 0x7F) < t.second)
+    return ds1302_read(false);
   return t;
 }
 

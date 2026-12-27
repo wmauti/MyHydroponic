@@ -12,11 +12,12 @@ Il DB resta la fonte per l'export CSV (enter_state continua a scrivere la
 measure fsm_state); questo log serve solo la tabella "FSM history" della UI.
 
 Formato file (config/fsm_history.json):
-  {"backfilled": bool, "events": [[ts_ms, "IDLE"], [ts_ms, "IRRIGATING"], ...]}
+  {"events": [[ts_ms, "IDLE"], [ts_ms, "IRRIGATING"], ...]}
 """
-import json
 import os
 import threading
+
+import config_manager
 
 RETENTION_DAYS = 30
 _RETENTION_MS = RETENTION_DAYS * 86_400_000
@@ -24,42 +25,27 @@ _RETENTION_MS = RETENTION_DAYS * 86_400_000
 _lock = threading.Lock()
 _path = None
 _events = []        # [[ts_ms, state_name], ...] ordinati per ts crescente
-_backfilled = False  # True dopo l'import una tantum dello storico dal DB
 
 
 def init(path):
-    """Carica il log da disco. File assente o corrotto → log vuoto."""
-    global _path, _events, _backfilled
+    """Carica il log da disco. File assente → log vuoto, illeggibile → messo da parte."""
+    global _path, _events
     _path = path
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
-        evs = data.get("events", [])
-        if isinstance(evs, list):
-            # [ts, stato] o [ts, stato, dettaglio]: il dettaglio (pH|EC sui DOSING)
-            # c'è solo dagli eventi registrati dopo il 24/09/2026.
-            _events = [[int(e[0]), str(e[1])] + ([str(e[2])] if len(e) == 3 else [])
-                       for e in evs if isinstance(e, (list, tuple)) and len(e) in (2, 3)]
-            _events.sort(key=lambda e: e[0])
-        _backfilled = bool(data.get("backfilled"))
+        evs = config_manager.read_json(path).get("events", [])
+        # [ts, stato] o [ts, stato, dettaglio]: il dettaglio (pH|EC sui DOSING)
+        # c'è solo dagli eventi registrati dopo il 24/09/2026.
+        _events = [[int(e[0]), str(e[1])] + ([str(e[2])] if len(e) == 3 else [])
+                   for e in evs if isinstance(e, (list, tuple)) and len(e) in (2, 3)]
+        _events.sort(key=lambda e: e[0])
         print(f"[FSM][LOG] caricate {len(_events)} transizioni da {os.path.basename(path)}")
-    except FileNotFoundError:
-        pass
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
-        print(f"[FSM][LOG] load fail ({e}): riparto con log vuoto")
-        _events = []
-        _backfilled = False
+    except (ValueError, TypeError) as e:
+        config_manager.set_aside(path, e)
 
 
 def _save_unlocked():
-    # audit H4/M1: scrittura atomica — scrivi su .tmp poi os.replace (atomico su
-    # POSIX). Un crash a metà json.dump lasciava il file corrotto e init() lo
-    # scartava ripartendo da vuoto, perdendo TUTTO lo storico.
     try:
-        tmp = _path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"backfilled": _backfilled, "events": _events}, f)
-        os.replace(tmp, _path)
+        config_manager.save_config({"events": _events}, _path, indent=None)
     except (OSError, TypeError) as e:
         print(f"[FSM][LOG] save fail: {e}")
 
@@ -80,26 +66,6 @@ def record(state_name, ts_ms, detail=None):
             return
         _events.append([int(ts_ms), str(state_name)] + ([str(detail)] if detail else []))
         _prune_unlocked(int(ts_ms))
-        _save_unlocked()
-
-
-def is_backfilled():
-    with _lock:
-        return _backfilled
-
-
-def merge_backfill(old_events):
-    """Importa una tantum le transizioni storiche dal DB (solo quelle
-    precedenti al primo evento già registrato nel log)."""
-    global _backfilled
-    with _lock:
-        first_ts = _events[0][0] if _events else None
-        merged = [[int(t), str(n)] for t, n in old_events
-                  if first_ts is None or int(t) < first_ts]
-        if merged:
-            merged.sort(key=lambda e: e[0])
-            _events[:0] = merged
-        _backfilled = True
         _save_unlocked()
 
 
@@ -142,6 +108,18 @@ def dosing_state():
     return last, attempts
 
 
+def irrigations_done(since_ms):
+    """ts delle irrigazioni arrivate in fondo (IRRIGATING → DRAINING) da since_ms.
+
+    Serve al boot: le ore già irrigate stavano solo in memoria e a ogni riavvio si
+    irrigava di nuovo (fino a 6 volte nella stessa ora il 05/12/2026). Un'irrigazione
+    interrotta dal riavvio non conta: si rifà."""
+    with _lock:
+        evs = list(_events)
+    return [a[0] for a, b in zip(evs, evs[1:])
+            if a[0] >= since_ms and a[1] == "IRRIGATING" and b[1] == "DRAINING"]
+
+
 def _demo():
     """Self-check: `python3 fsm_log.py`."""
     assert dosing_state() == (None, 0)
@@ -150,6 +128,9 @@ def _demo():
     assert dosing_state() == (5, 2)
     _events.append([7, "IRRIGATING"])
     assert dosing_state() == (5, 0)
+    # 2 interrotta (segue DOSING), 7 e 9 finite; since taglia le più vecchie
+    _events.extend([[8, "DRAINING"], [9, "IRRIGATING"], [10, "DRAINING"]])
+    assert irrigations_done(0) == [7, 9] and irrigations_done(8) == [9]
     print("fsm_log self-check OK")
 
 

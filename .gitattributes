@@ -12,4 +12,3 @@ deploy.sh              export-ignore
 board/                 export-ignore
 forecast/    export-ignore
 evals/                 export-ignore
-litime_reader.ino      export-ignore

@@ -3,7 +3,7 @@
  *  Registry-driven: sensors, tabs, charts, KPI, dosaggi, CSV export
  * ================================================================ */
 
-const socket = io(`http://${window.location.host}`);
+const socket = io();
 
 /* ---------- SENSOR REGISTRY ---------- */
 const SENSORS = {
@@ -186,15 +186,49 @@ function prefillLiveCharts() {
     });
 }
 
+/* Tutte le chiamate al server passano di qui. X-Idro: il server lo pretende sui comandi,
+   così una pagina di un altro sito aperta nello stesso browser non può accendere le pompe
+   (python/command_guard.py). */
+async function api(path, method = 'GET') {
+    const resp = await fetch(path, { method, headers: { 'X-Idro': '1' } });
+    if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.message || `HTTP ${resp.status}`);
+    }
+    return resp.json();
+}
+
+/* Dati per tabelle e grafici: se non arrivano si resta con `fallback`. */
+async function apiData(path, fallback) {
+    try {
+        const data = await api(path);
+        if (!data.error) return data;
+        console.log(`${path}: ${data.error}`);
+    } catch (e) {
+        console.log(`${path}: ${e.message}`);
+    }
+    return fallback;
+}
+
+/* Modifiche: la risposta se è andata a buon fine, altrimenti null e il motivo in un toast. */
+async function apiSave(path, method = 'GET') {
+    try {
+        const data = await api(path, method);
+        if (data.status === 'ok') return data;
+        showToast(`Errore: ${data.message || 'sconosciuto'}`, true);
+    } catch (e) {
+        showToast(`Errore di connessione: ${e.message}`, true);
+    }
+    return null;
+}
+
 /**
  * Legge i sensori correnti via REST al caricamento della pagina.
  * Evita che le KPI card restino a '--' per un intero ciclo (fino a 30s).
  */
 async function prefetchCurrentSensors() {
     try {
-        const resp = await fetch(`http://${window.location.host}/api/current_sensors`);
-        if (!resp.ok) return;
-        const d = await resp.json();
+        const d = await api(`/api/current_sensors`);
         if (d.status !== 'ok') return;
         const now = Date.now();
         // Inietta i valori come se fossero arrivati via Socket.IO
@@ -391,7 +425,6 @@ function buildDosaggiHTML() {
     return `
         <div class="dosaggi-kpi-row">
             <div class="kpi-card kpi-card-sm"><div class="kpi-label">Dosing (7gg)</div><div class="kpi-value" id="dos-count">--</div></div>
-            <div class="kpi-card kpi-card-sm"><div class="kpi-label">Duration media</div><div class="kpi-value" id="dos-avg-dur">--</div></div>
             <div class="kpi-card kpi-card-sm"><div class="kpi-label">Interval medio</div><div class="kpi-value" id="dos-avg-int">--</div></div>
             <div class="kpi-card kpi-card-sm"><div class="kpi-label">Effectiveness</div><div class="kpi-value" id="dos-eff">--%</div></div>
         </div>
@@ -506,11 +539,11 @@ function buildDosaggiHTML() {
         <div class="container dosaggi-table-container">
             <div class="graph-header"><span>Refill log liquidi</span></div>
             <div class="refill-buttons">
-                <button class="btn btn-dose btn-dose-ph" id="btn-refill-ph" onclick="recordRefill('ph_down')">
+                <button class="btn btn-dose btn-dose-ph" onclick="recordRefill('ph_down')">
                     <span class="dose-btn-icon">&#9878;</span>
                     pH Down ricaricato
                 </button>
-                <button class="btn btn-dose btn-dose-ec" id="btn-refill-nu" onclick="recordRefill('nutrients')">
+                <button class="btn btn-dose btn-dose-ec" onclick="recordRefill('nutrients')">
                     <span class="dose-btn-icon">&#9883;</span>
                     Nutrients ricaricati
                 </button>
@@ -549,60 +582,11 @@ let fsmPage = 0;
 let refillPage = 0;
 const PAGE_SIZE = 10;
 
-/* Fetch dosing cycles from dedicated SQLite API */
-async function fetchDosaggi(days) {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/dosaggio/${days}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        if (data.error) return [];
-        return data;
-    } catch (e) {
-        console.log('Dosing fetch error:', e.message);
-        return [];
-    }
-}
-
-async function fetchRefills(days) {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/refills/${days}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        if (data.error) return [];
-        return data;
-    } catch (e) {
-        console.log('Refills fetch error:', e.message);
-        return [];
-    }
-}
-
-async function recordRefill(type) {
-    const btnId = type === 'ph_down' ? 'btn-refill-ph' : 'btn-refill-nu';
-    const btn = document.getElementById(btnId);
-    const origText = btn.innerHTML;
-    try {
-        btn.disabled = true;
-        const resp = await fetch(`http://${window.location.host}/api/refill/${type}`, { method: 'POST' });
-        const data = await resp.json();
-        if (data.ok) {
-            btn.innerHTML = '<span class="dose-btn-icon">&#10003;</span> Saved';
-            setTimeout(() => { btn.innerHTML = origText; btn.disabled = false; }, 2000);
-            loadDosaggiTab();
-        } else {
-            btn.innerHTML = '<span class="dose-btn-icon">&#10007;</span> Error';
-            setTimeout(() => { btn.innerHTML = origText; btn.disabled = false; }, 2000);
-        }
-    } catch (e) {
-        btn.innerHTML = '<span class="dose-btn-icon">&#10007;</span> Error';
-        setTimeout(() => { btn.innerHTML = origText; btn.disabled = false; }, 2000);
-    }
-}
-
 function renderRefillTable() {
     const tbody = document.getElementById('refill-tbody');
     if (!tbody) return;
     if (refillData.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="2" style="text-align:center;color:#888;padding:12px">Nessuna ricarica registrata negli ultimi 7 giorni</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="2" style="text-align:center;color:var(--text-muted);padding:12px">Nessuna ricarica registrata negli ultimi 7 giorni</td></tr>';
         document.getElementById('refill-pagination').innerHTML = '';
         return;
     }
@@ -615,24 +599,10 @@ function renderRefillTable() {
     renderPagination('refill-pagination', refillData.length, refillPage, p => { refillPage = p; renderRefillTable(); });
 }
 
-/* Fetch FSM history from dedicated SQLite API */
-async function fetchFsmHistory(days) {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/fsm/${days}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        if (data.error) return [];
-        return data;
-    } catch (e) {
-        console.log('FSM history fetch error:', e.message);
-        return [];
-    }
-}
-
 async function loadDosaggiTab() {
     const [dosaggiRaw, refillRaw] = await Promise.all([
-        fetchDosaggi(7),
-        fetchRefills(7),
+        apiData('/api/dosaggio/7', []),
+        apiData('/api/refills/7', []),
         loadLiquids(),
         loadPidStatus(),
         loadConsumptionCharts(),
@@ -681,20 +651,20 @@ function getDosingResult(cycle) {
 function renderDosingTable() {
     const tbody = document.getElementById('dosing-tbody');
     if (dosingData.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#888;padding:12px">Nessun ciclo di dosaggio registrato negli ultimi 7 giorni</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:12px">Nessun ciclo di dosaggio registrato negli ultimi 7 giorni</td></tr>';
         document.getElementById('dosing-pagination').innerHTML = '';
         return;
     }
     const page = dosingData.slice(dosingPage * PAGE_SIZE, (dosingPage + 1) * PAGE_SIZE);
+    const num = v => v == null ? '--' : v.toFixed(2);   // una riga senza pH bloccava la tabella
     tbody.innerHTML = page.map(c => {
         const r = getDosingResult(c);
         return `<tr>
             <td>${fmtTs(c.ts)}</td>
-            <td>${c.phBefore.toFixed(2)}</td><td>${c.phAfter.toFixed(2)}</td>
-            <td class="${c.deltaPh < 0 ? 'delta-neg' : 'delta-pos'}">${c.deltaPh > 0 ? '+' : ''}${c.deltaPh.toFixed(2)}</td>
-            <td>${c.ecBefore !== null ? c.ecBefore.toFixed(2) : '--'}</td>
-            <td>${c.ecAfter !== null ? c.ecAfter.toFixed(2) : '--'}</td>
-            <td>${c.deltaEc !== null ? ((c.deltaEc > 0 ? '+' : '') + c.deltaEc.toFixed(2)) : '--'}</td>
+            <td>${num(c.phBefore)}</td><td>${num(c.phAfter)}</td>
+            <td class="${c.deltaPh < 0 ? 'delta-neg' : 'delta-pos'}">${c.deltaPh > 0 ? '+' : ''}${num(c.deltaPh)}</td>
+            <td>${num(c.ecBefore)}</td><td>${num(c.ecAfter)}</td>
+            <td>${c.deltaEc > 0 ? '+' : ''}${num(c.deltaEc)}</td>
             <td><span class="badge ${r.cls}">${r.text}</span> ${c.source === 'manual' ? '<span class="badge badge-manual">M</span>' : ''}</td>
         </tr>`;
     }).join('');
@@ -704,7 +674,7 @@ function renderDosingTable() {
 function renderFSMTable() {
     const tbody = document.getElementById('fsm-tbody');
     if (fsmData.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:#888;padding:12px">Nessun cambio di stato registrato negli ultimi 7 giorni</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--text-muted);padding:12px">Nessun cambio di stato registrato negli ultimi 7 giorni</td></tr>';
         document.getElementById('fsm-pagination').innerHTML = '';
         return;
     }
@@ -739,9 +709,6 @@ function updateDosaggiKPI() {
         const avg = intervals.length ? intervals.reduce((a, b) => a + b, 0) / intervals.length : NaN;
         el('dos-avg-int').textContent = isFinite(avg) ? Math.round(avg) + ' min' : '--';
     }
-
-    // avg duration not available from before/after only; show "--"
-    el('dos-avg-dur').textContent = '--';
 }
 
 function renderPagination(containerId, totalItems, currentPage, onPageChange) {
@@ -789,7 +756,7 @@ async function loadHistoricalTab(tabCfg) {
         const sensorKeys = [...TOP_ROW_SENSORS, ...BOTTOM_ROW_SENSORS];
         const evCfg = EVENT_TABS[tabCfg.id];
         const [events, ...results] = await Promise.all([
-            evCfg ? fetchChartEvents(evCfg.days) : Promise.resolve(null),
+            evCfg ? apiData(`/api/chart_events/${evCfg.days}`, []) : Promise.resolve(null),
             ...sensorKeys.map(k => listSamples(SENSORS[k].resource, tabCfg.start, tabCfg.aggr)),
         ]);
         if (evCfg) setChartEvents(tabCfg.id, events);
@@ -1032,50 +999,50 @@ function initSystemInfo() {
 async function reconcileSystemState() {
     if (document.hidden) return;   // scheda in background: si riallinea al rientro
     try {
-        const resp = await fetch(`http://${window.location.host}/api/system_status`);
-        if (!resp.ok) return;
-        const data = await resp.json();
-        if (data.manual_cooldown_sec != null) _manualCooldownUntil = Date.now() + data.manual_cooldown_sec * 1000;
-        if (data.sensor_interval) _sensorInterval = data.sensor_interval;
-        if (data.state) {
-            const statusEl = document.getElementById('system-status');
-            if (statusEl) {
-                statusEl.textContent = data.state_detail ? `${data.state} · ${data.state_detail}` : data.state;
-                statusEl.className = 'status-value ' + data.state;
-                // Tooltip nativo: in ERROR spiega causa e cosa controllare, senza
-                // allungare l'header. Vuoto negli altri stati così non resta appeso.
-                statusEl.title = data.state_detail_full || '';
-            }
-            initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
-            updateActionButtons(data.state);
-            syncFsmErrorAlert(data.state, data.state_detail_full || data.state_detail);
-        }
-        if (data.mcu_healthy != null) setMcuHealth(data.mcu_healthy, data.mcu_last_ok_sec_ago);
-        if (data.pumps) updatePumpStatus(data.pumps);
-        const nextEl = document.getElementById('next-irrig-text');
-        if (nextEl && data.next_irrigation) nextEl.textContent = data.next_irrigation;
-
-        // Striscia di stato del tab System (uptime, elapsed, ...): da quando il
-        // tick dei 7s non chiama più loadSystemStatus completo, è reconcile a
-        // tenerla aggiornata. Solo testo, mai gli input di configurazione.
-        const el = (id) => document.getElementById(id);
-        if (el('sys-state')) el('sys-state').textContent = data.state;
-        if (el('sys-uptime') && data.uptime_sec != null) {
-            const hrs = Math.floor(data.uptime_sec / 3600);
-            const mins = Math.floor((data.uptime_sec % 3600) / 60);
-            el('sys-uptime').textContent = `${hrs}h ${mins}m`;
-        }
-        if (el('sys-state-elapsed') && data.state_elapsed_sec != null) {
-            const eSec = data.state_elapsed_sec;
-            el('sys-state-elapsed').textContent = eSec > 60 ? `${Math.floor(eSec / 60)}m ${eSec % 60}s` : `${eSec}s`;
-        }
-        if (el('sys-next-irrig')) el('sys-next-irrig').textContent = data.next_irrigation;
-        if (el('sys-interval') && data.sensor_interval != null) el('sys-interval').textContent = `${data.sensor_interval}s`;
-        // Batteria: solo display, mai input → ok aggiornarla nel tick dei 7s.
-        updateBatteryCard(data.battery);
+        applySystemStatus(await api(`/api/system_status`));
     } catch (e) {
         /* silenzioso: la prossima iterazione riproverà */
     }
+}
+
+/* Stato, pompe, avvisi e striscia del tab System. Solo testo, mai gli input di configurazione. */
+function applySystemStatus(data) {
+    if (data.manual_cooldown_sec != null) _manualCooldownUntil = Date.now() + data.manual_cooldown_sec * 1000;
+    if (data.sensor_interval) _sensorInterval = data.sensor_interval;
+    if (data.state) {
+        const statusEl = document.getElementById('system-status');
+        if (statusEl) {
+            statusEl.textContent = data.state_detail ? `${data.state} · ${data.state_detail}` : data.state;
+            statusEl.className = 'status-value ' + data.state;
+            // Tooltip nativo: in ERROR spiega causa e cosa controllare, senza
+            // allungare l'header. Vuoto negli altri stati così non resta appeso.
+            statusEl.title = data.state_detail_full || '';
+        }
+        initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
+        updateActionButtons(data.state);
+        syncFsmErrorAlert(data.state, data.state_detail_full || data.state_detail);
+    }
+    if (data.mcu_healthy != null) setMcuHealth(data.mcu_healthy, data.mcu_last_ok_sec_ago);
+    for (const [kind, text] of Object.entries(data.alerts || {})) setAlert(kind, text);
+    if (data.pumps) updatePumpStatus(data.pumps);
+    const nextEl = document.getElementById('next-irrig-text');
+    if (nextEl && data.next_irrigation) nextEl.textContent = data.next_irrigation;
+
+    const el = (id) => document.getElementById(id);
+    if (el('sys-state')) el('sys-state').textContent = data.state;
+    if (el('sys-uptime') && data.uptime_sec != null) {
+        const hrs = Math.floor(data.uptime_sec / 3600);
+        const mins = Math.floor((data.uptime_sec % 3600) / 60);
+        el('sys-uptime').textContent = `${hrs}h ${mins}m`;
+    }
+    if (el('sys-state-elapsed') && data.state_elapsed_sec != null) {
+        const eSec = data.state_elapsed_sec;
+        el('sys-state-elapsed').textContent = eSec > 60 ? `${Math.floor(eSec / 60)}m ${eSec % 60}s` : `${eSec}s`;
+    }
+    if (el('sys-next-irrig')) el('sys-next-irrig').textContent = data.next_irrigation;
+    if (el('sys-interval') && data.sensor_interval != null) el('sys-interval').textContent = `${data.sensor_interval}s`;
+    // Batteria: solo display, mai input → ok aggiornarla nel tick dei 7s.
+    updateBatteryCard(data.battery);
 }
 
 /* Aggiorna la card batteria del tab System. No-op se la card non è ancora
@@ -1195,17 +1162,8 @@ function tickKpiAge() {
  *  CHART RENDERING
  * ================================================================ */
 
-async function listSamples(resource, start, aggr_window) {
-    try {
-        const response = await fetch(`http://${window.location.host}/get_samples/${resource}/${start}/${aggr_window}`);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        if (data.error) { console.log(`Samples error ${resource}: ${data.error}`); return null; }
-        return data;
-    } catch (error) {
-        console.log(`Fetch error ${resource}: ${error.message}`);
-        return null;
-    }
+function listSamples(resource, start, aggr_window) {
+    return apiData(`/get_samples/${resource}/${start}/${aggr_window}`, null);
 }
 
 function renderChartData(obj, messages, maxPoints, showMinutes, showSeconds) {
@@ -1334,17 +1292,6 @@ function setChartEvents(tabId, events) {
         // Tutti gli eventi su entrambi: i nutrienti spostano anche il pH, l'acido l'EC
         tab.ph.events.push(m);
         tab.ec.events.push(m);
-    }
-}
-
-async function fetchChartEvents(days) {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/chart_events/${days}`);
-        if (!resp.ok) return [];
-        const data = await resp.json();
-        return Array.isArray(data) ? data : [];
-    } catch (_) {
-        return [];   // senza eventi i grafici restano comunque utilizzabili
     }
 }
 
@@ -1552,8 +1499,7 @@ function buildSettingsHTML() {
                 <div class="setting-row"><label>Refill timeout (s)</label><input type="number" step="1" min="10" id="cfg-refill-timeout-sec" value="120"></div>
                 <div class="setting-row"><label>Drain wait (s)</label><input type="number" step="1" min="10" id="cfg-drain-wait-sec" value="300"></div>
                 <div class="setting-row"><label for="cfg-water-off">Acqua di rabbocco chiusa</label><input type="checkbox" id="cfg-water-off"></div>
-                <div class="setting-row"><label for="cfg-low-max-hours">Ore massime con acqua bassa</label><input type="number" step="1" min="1" max="720" id="cfg-low-max-hours" value="72"></div>
-                <p class="setting-hint">Per l'inverno: con l'acqua chiusa il livello basso non blocca l'impianto, che continua a irrigare e dosare. Se resta basso oltre queste ore si ferma, per non far girare le pompe a secco.</p>
+                <p class="setting-hint">Per l'inverno: con l'acqua chiusa il livello basso non blocca l'impianto, che continua a irrigare e dosare. Se resta basso troppo a lungo (72 ore, da config.json) si ferma, per non far girare le pompe a secco.</p>
                 <button class="btn btn-save" onclick="saveTimings()">Save timings</button>
             </div>
 
@@ -1667,43 +1613,11 @@ function buildSettingsHTML() {
 
 async function loadSystemStatus() {
     try {
-        const resp = await fetch(`http://${window.location.host}/api/system_status`);
-        if (!resp.ok) return;
-        const data = await resp.json();
+        const data = await api(`/api/system_status`);
 
         const el = (id) => document.getElementById(id);
 
-        // Timer stato: ripristina dal server (elapsed noto, si sincronizza)
-        if (data.state) {
-            const statusEl = el('system-status');
-            if (statusEl) {
-                // Stesso formato di reconcileSystemState: prima qui si perdeva " · pH"
-                statusEl.textContent = data.state_detail ? `${data.state} · ${data.state_detail}` : data.state;
-                statusEl.className = 'status-value ' + data.state;
-            }
-            initStateTimer(data.state, data.state_duration_sec ?? null, data.state_elapsed_sec ?? 0);
-        }
-
-        // Uptime
-        const hrs = Math.floor(data.uptime_sec / 3600);
-        const mins = Math.floor((data.uptime_sec % 3600) / 60);
-        if (el('sys-uptime')) el('sys-uptime').textContent = `${hrs}h ${mins}m`;
-        if (el('sys-state')) el('sys-state').textContent = data.state;
-        // Sincronizza stato pulsanti con lo stato FSM reale (es. dopo reload pagina)
-        updateActionButtons(data.state);
-        // Riconcilia anche la barra pompe dalla stessa fonte autorevole: prima la
-        // barra si aggiornava SOLO su evento socket pump_status, quindi un evento
-        // perso la lasciava bloccata (es. "Irrigazione" accesa a sistema IDLE).
-        if (data.pumps) updatePumpStatus(data.pumps);
-        if (el('sys-state-elapsed')) {
-            const eSec = data.state_elapsed_sec;
-            el('sys-state-elapsed').textContent = eSec > 60 ? `${Math.floor(eSec / 60)}m ${eSec % 60}s` : `${eSec}s`;
-        }
-        if (el('sys-next-irrig')) el('sys-next-irrig').textContent = data.next_irrigation;
-        if (el('sys-interval')) el('sys-interval').textContent = `${data.sensor_interval}s`;
-
-        // Update next irrigation badge in pump bar
-        if (el('next-irrig-text')) el('next-irrig-text').textContent = data.next_irrigation;
+        applySystemStatus(data);
 
         // Thresholds
         if (data.thresholds) {
@@ -1727,7 +1641,6 @@ async function loadSystemStatus() {
 
         if (data.refill) {
             if (el('cfg-water-off'))     el('cfg-water-off').checked   = !!data.refill.water_off;
-            if (el('cfg-low-max-hours')) el('cfg-low-max-hours').value = data.refill.low_max_hours;
         }
 
         // Calibrazione EC
@@ -1750,9 +1663,6 @@ async function loadSystemStatus() {
             if (el('cfg-level-median'))    el('cfg-level-median').value    = ls.median_samples;
         }
 
-        // Batteria LiTime (sola lettura)
-        updateBatteryCard(data.battery);
-
         // Schedule hours — chip cliccabili
         const container = el('schedule-hours');
         if (container && data.watering_hours) {
@@ -1771,7 +1681,7 @@ async function loadSystemStatus() {
    (vedi initSocketIO), quindi non serve ripeterla nel refresh dei 7s — prima
    ogni tick rifaceva una query storica completa lato server. */
 async function loadFsmHistory() {
-    const fsmRaw = await fetchFsmHistory(7);
+    const fsmRaw = await apiData('/api/fsm/7', []);
     fsmData = (fsmRaw || [])
         .filter(r => !(r.state === 'IDLE' && r.duration_min !== null && r.duration_min > 60))
         .map(r => ({
@@ -1807,17 +1717,9 @@ function renderScheduleChips(container, activeHours) {
 }
 
 async function _postConfig(params, label) {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/config/update?${params}`);
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            showToast(`${label} salvato ✓`);
-            loadSystemStatus();
-        } else {
-            showToast(`Error: ${data.message || 'sconosciuto'}`, true);
-        }
-    } catch (e) {
-        showToast(`Error connessione: ${e.message}`, true);
+    if (await apiSave(`/api/config/update?${params}`)) {
+        showToast(`${label} salvato ✓`);
+        loadSystemStatus();
     }
 }
 
@@ -1856,7 +1758,6 @@ async function saveTimings() {
         refill_timeout_sec: el('cfg-refill-timeout-sec')?.value || '',
         drain_wait_sec:     el('cfg-drain-wait-sec')?.value     || '',
         water_off:          el('cfg-water-off')?.checked ? '1' : '0',
-        low_max_hours:      el('cfg-low-max-hours')?.value || '',
     }), 'Tempi ciclo');
 }
 
@@ -1872,7 +1773,8 @@ async function saveEcCalibration() {
 
 async function saveSchedule() {
     const hours = [..._scheduleHours].sort((a, b) => a - b).join(',');
-    _postConfig(new URLSearchParams({ watering_hours: hours }), 'Schedule');
+    // '-' = nessuna ora: vuoto per il server vuol dire "non cambiare"
+    _postConfig(new URLSearchParams({ watering_hours: hours || '-' }), 'Schedule');
 }
 
 async function saveLevelSensor() {
@@ -1916,7 +1818,7 @@ async function exportFullCSV() {
     const orig = btn ? btn.textContent : null;
     try {
         if (btn) { btn.disabled = true; btn.textContent = 'Esportazione in corso...'; }
-        const resp = await fetch(`http://${window.location.host}/api/export_csv/${_exportDays}/${_exportAggr}`);
+        const resp = await fetch(`/api/export_csv/${_exportDays}/${_exportAggr}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         let csv = await resp.text();
         // WebUI serializza le stringhe come JSON: le de-serializza se necessario
@@ -1981,8 +1883,7 @@ async function runPumpTest(pump) {
     if ((pump === 'ph_down' || pump === 'nutrients') &&
         !confirm(`${label}: il liquido esce davvero dalla bottiglia (in vasca, o nel cilindro se l'hai messo sotto il tubo). Continuare?`)) return;
     try {
-        const resp = await fetch(`http://${window.location.host}/api/pump_test/${pump}/${_pumpTestSec}`, { method: 'POST' });
-        const data = await resp.json();
+        const data = await api(`/api/pump_test/${pump}/${_pumpTestSec}`, 'POST');
         if (data.status !== 'ok') { setStatus(`${label}: ${data.message || 'test rifiutato'}`, true); return; }
         _pumpTestBusy = true;
         setPumpTestButtons();
@@ -2009,21 +1910,8 @@ function endPumpTest(msg) {
 
 let _liquidsState = null;
 
-async function fetchLiquids() {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/liquids`);
-        if (!resp.ok) return null;
-        const data = await resp.json();
-        if (data.error) return null;
-        return data;
-    } catch (e) {
-        console.log('Liquids fetch error:', e.message);
-        return null;
-    }
-}
-
 async function loadLiquids() {
-    _liquidsState = await fetchLiquids();
+    _liquidsState = await apiData('/api/liquids', null);
     renderLiquidsCards();
     if (_liquidsState) {
         const tankInput = document.getElementById('liq-tank-volume');
@@ -2180,7 +2068,7 @@ function buildBottleCardHTML(id, b) {
                 </div>
                 <div class="liquids-config-actions">
                     <button class="btn btn-save liquids-btn-sm" onclick="saveBottleConfig('${id}')">Save configurazione</button>
-                    <button class="btn btn-dose liquids-btn-sm" onclick="recordBottleRefill('${id}')">Registra rabbocco (Level = pieno)</button>
+                    <button class="btn btn-dose liquids-btn-sm" onclick="recordRefill('${id}')">Registra rabbocco (Level = pieno)</button>
                 </div>
             </details>
 
@@ -2200,112 +2088,64 @@ function buildBottleCardHTML(id, b) {
         </div>`;
 }
 
-async function saveBottleConfig(bottleId) {
-    const card = document.querySelector(`.liquids-card[data-bid="${bottleId}"]`);
-    if (!card) return;
-    const fields = {};
+/* Campi cambiati della card come query string (il brick non passa il corpo JSON). Solo quelli
+   cambiati: il livello è di quando si è aperta la scheda, e rimandarlo cancellava le dosi fatte
+   da allora; la portata rimandata uguale risultava "calibrata". */
+function _bottleParams(bottleId) {
     const params = new URLSearchParams();
-    card.querySelectorAll('[data-fld]').forEach(el => {
-        const key = el.dataset.fld;
-        let val = el.value;
-        if (el.tagName === 'INPUT' && el.type === 'number') {
-            val = val === '' ? null : parseFloat(val);
-        }
-        fields[key] = val;
-        // Invia anche come query param (pattern affidabile per App Lab WebUI)
-        if (val !== null && val !== '' && val !== undefined) {
-            params.append(key, val);
-        }
+    document.querySelectorAll(`.liquids-card[data-bid="${bottleId}"] [data-fld]`).forEach(el => {
+        if (el.value !== '' && el.value !== el.defaultValue) params.append(el.dataset.fld, el.value);
     });
-    try {
-        const url = `http://${window.location.host}/api/liquids/config/${bottleId}?${params.toString()}`;
-        const resp = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(fields),
-        });
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            _liquidsCardsStale = true;   // rebuild: input confermati dal server
-            await loadLiquids();
-        } else {
-            showToast('Save error: ' + (data.message || 'unknown'), true);
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, true);
+    return params;
+}
+
+async function saveBottleConfig(bottleId) {
+    if (await apiSave(`/api/liquids/config/${bottleId}?${_bottleParams(bottleId)}`, 'POST')) {
+        _liquidsCardsStale = true;   // rebuild: input confermati dal server
+        await loadLiquids();
+        showToast('Configurazione salvata ✓');
     }
 }
 
-async function recordBottleRefill(bottleId) {
-    if (!confirm('Confermi rabbocco? Il Level tornerà al valore massimo della bottiglia.')) return;
-    const card = document.querySelector(`.liquids-card[data-bid="${bottleId}"]`);
-    const fields = {};
-    if (card) {
-        card.querySelectorAll('[data-fld]').forEach(el => {
-            const key = el.dataset.fld;
-            let val = el.value;
-            if (el.tagName === 'INPUT' && el.type === 'number') {
-                val = val === '' ? null : parseFloat(val);
-            }
-            fields[key] = val;
-        });
-    }
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/liquids/refill/${bottleId}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(fields),
-        });
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            // loadDosaggiTab include già loadLiquids: la chiamata separata
-            // precedente duplicava il fetch di /api/liquids.
-            _liquidsCardsStale = true;   // rebuild: livello pieno confermato dal server
-            loadDosaggiTab();
-        } else {
-            showToast('Error: ' + (data.message || 'unknown'), true);
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, true);
+async function recordRefill(bottleId) {
+    if (!confirm('Confermi rabbocco? Il livello torna al volume pieno della bottiglia.')) return;
+    if (await apiSave(`/api/liquids/refill/${bottleId}?${_bottleParams(bottleId)}`, 'POST')) {
+        _liquidsCardsStale = true;   // rebuild: livello pieno confermato dal server
+        await loadDosaggiTab();
+        showToast('Rabbocco registrato ✓');
     }
 }
 
-async function pumpTest(pumpName, durationSec) {
-    const bid = pumpName === 'ph_down' ? 'ph_down' : 'nutrients';
-    const statusEl = document.getElementById(`liq-test-${bid}-status`);
-    const calibEl  = document.getElementById(`liq-calib-${bid}`);
-    if (statusEl) {
-        statusEl.textContent = `Test in corso: ${durationSec}s — metti cilindro graduato sotto il tubo!`;
-        statusEl.className = 'liquids-test-status pending';
-    }
+let _calibTest = null;   // {bid, timer} del test pompa in corso dalla scheda bottiglia
+
+// Cerca l'elemento a ogni scrittura: durante il test la scheda può essere ridisegnata.
+function setCalibStatus(bid, text, cls) {
+    const el = document.getElementById(`liq-test-${bid}-status`);
+    if (el) { el.textContent = text; el.className = `liquids-test-status ${cls}`; }
+}
+
+async function pumpTest(bid, durationSec) {
+    cancelPumpCalib(bid);   // i ml di un test precedente non valgono per questo
+    setCalibStatus(bid, `Test in corso: ${durationSec}s — metti cilindro graduato sotto il tubo!`, 'pending');
     try {
-        const resp = await fetch(`http://${window.location.host}/api/liquids/pump_test/${pumpName}/${durationSec}`, {
-            method: 'POST'
-        });
-        const data = await resp.json();
+        const data = await api(`/api/pump_test/${bid}/${durationSec}`, 'POST');
         if (data.status === 'ok') {
             // Aspetta la fine del test, poi mostra form per inserire ml misurati
-            setTimeout(() => {
-                if (statusEl) {
-                    statusEl.textContent = `Test ${durationSec}s completato. Inserisci ml raccolti:`;
-                    statusEl.className = 'liquids-test-status ok';
-                }
+            const timer = setTimeout(() => {
+                _calibTest = null;
+                setCalibStatus(bid, `Test ${durationSec}s completato. Inserisci ml raccolti:`, 'ok');
+                const calibEl = document.getElementById(`liq-calib-${bid}`);
                 if (calibEl) {
                     calibEl.style.display = 'flex';
                     calibEl.dataset.duration = durationSec;
                 }
             }, (durationSec + 1) * 1000);
+            _calibTest = { bid, timer };
         } else {
-            if (statusEl) {
-                statusEl.textContent = 'Error: ' + (data.message || 'sconosciuto');
-                statusEl.className = 'liquids-test-status err';
-            }
+            setCalibStatus(bid, 'Test rifiutato: ' + (data.message || 'motivo sconosciuto'), 'err');
         }
     } catch (e) {
-        if (statusEl) {
-            statusEl.textContent = 'Error connessione: ' + e.message;
-            statusEl.className = 'liquids-test-status err';
-        }
+        setCalibStatus(bid, 'Errore di connessione: ' + e.message, 'err');
     }
 }
 
@@ -2316,24 +2156,13 @@ async function submitPumpCalib(pumpName, bottleId) {
     const ml  = parseFloat(input.value);
     const dur = parseFloat(calibEl.dataset.duration || '0');
     if (!ml || ml <= 0 || !dur) {
-        showToast('Please enter a valid ml value.', true);
+        showToast('Inserisci i ml raccolti (maggiori di 0).', true);
         return;
     }
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/liquids/pump_calibrate/${pumpName}/${dur}/${ml}`, {
-            method: 'POST'
-        });
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            calibEl.style.display = 'none';
-            input.value = '';
-            _liquidsCardsStale = true;   // rebuild: portata calibrata dal server
-            await loadLiquids();
-        } else {
-            showToast('Error: ' + (data.message || 'unknown'), true);
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, true);
+    if (await apiSave(`/api/liquids/pump_calibrate/${pumpName}/${dur}/${ml}`, 'POST')) {
+        cancelPumpCalib(bottleId);
+        _liquidsCardsStale = true;   // rebuild: portata calibrata dal server
+        await loadLiquids();
     }
 }
 
@@ -2355,9 +2184,7 @@ let _consumptionData = { ph_down: null, nutrients: null };
 
 async function loadPidStatus() {
     try {
-        const resp = await fetch(`http://${window.location.host}/api/pid/status`);
-        if (!resp.ok) return;
-        const data = await resp.json();
+        const data = await api(`/api/pid/status`);
         if (data.status === 'ok') {
             _pidStatus = data.pid;
             renderPidCards();
@@ -2520,52 +2347,23 @@ async function savePidParams(kind) {
 }
 
 async function resetPidLockouts() {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/pid/reset`);
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            _pidCardsStale = true;   // ri-sincronizza anche gli input dal server
-            await loadPidStatus();
-        }
-    } catch (e) {
-        showToast('Error reset PID: ' + e.message, true);
+    if (await apiSave('/api/pid/reset')) {
+        _pidCardsStale = true;   // ri-sincronizza anche gli input dal server
+        await loadPidStatus();
     }
 }
 
 async function postPidConfig(body) {
-    // Appiattisce i campi nested (ph/ec) come ph_kp, ec_ki, ecc.
-    // necessario per il fallback query-params del framework App Lab WebUI.
+    // Tutto in query string: i campi di ph/ec diventano ph_kp, ec_ki, ...
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(body)) {
-        if (v !== null && v !== undefined && typeof v !== 'object') {
-            params.append(k, v);
-        } else if (typeof v === 'object' && v !== null) {
-            for (const [fld, val] of Object.entries(v)) {
-                if (val !== null && val !== undefined) {
-                    params.append(`${k}_${fld}`, val);
-                }
-            }
-        }
+        if (typeof v !== 'object') params.append(k, v);
+        else for (const [fld, val] of Object.entries(v)) params.append(`${k}_${fld}`, val);
     }
-    try {
-        const resp = await fetch(
-            `http://${window.location.host}/api/pid/config?${params.toString()}`,
-            {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-            }
-        );
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            _pidStatus = null;       // forza reload completo
-            _pidCardsStale = true;   // rebuild card: input ri-sincronizzati dal server
-            await loadPidStatus();
-        } else {
-            showToast('Error: ' + (data.message || 'unknown'), true);
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, true);
+    if (await apiSave(`/api/pid/config?${params}`, 'POST')) {
+        _pidStatus = null;       // forza reload completo
+        _pidCardsStale = true;   // rebuild card: input ri-sincronizzati dal server
+        await loadPidStatus();
     }
 }
 
@@ -2583,24 +2381,11 @@ function showPidAlert(msg) {
 
 /* ---------- Consumption charts (Chart.js) ---------- */
 
-async function fetchConsumption(bottleId, days) {
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/liquids/consumption/${bottleId}/${days}`);
-        if (!resp.ok) return null;
-        const data = await resp.json();
-        if (data.status !== 'ok' && data.error) return null;
-        return data;
-    } catch (e) {
-        console.log('Consumption fetch error:', e.message);
-        return null;
-    }
-}
-
 async function loadConsumptionCharts(days) {
     _consumptionDays = days || _consumptionDays;
     const [phD, nuD] = await Promise.all([
-        fetchConsumption('ph_down', _consumptionDays),
-        fetchConsumption('nutrients', _consumptionDays),
+        apiData(`/api/liquids/consumption/ph_down/${_consumptionDays}`, null),
+        apiData(`/api/liquids/consumption/nutrients/${_consumptionDays}`, null),
     ]);
     _consumptionData = { ph_down: phD, nutrients: nuD };
     renderConsumptionChart('ph_down', phD);
@@ -2734,20 +2519,8 @@ async function saveTankVolume() {
     const inp = document.getElementById('liq-tank-volume');
     if (!inp) return;
     const v = parseFloat(inp.value);
-    if (!v || v <= 0) { showToast('Invalid volume', true); return; }
-    try {
-        const resp = await fetch(`http://${window.location.host}/api/liquids/tank?volume_l=${v}`, {
-            method: 'GET'
-        });
-        const data = await resp.json();
-        if (data.status === 'ok') {
-            await loadLiquids();
-        } else {
-            showToast('Error: ' + (data.message || 'unknown'), true);
-        }
-    } catch (e) {
-        showToast('Connection error: ' + e.message, true);
-    }
+    if (!v || v <= 0) { showToast('Volume non valido', true); return; }
+    if (await apiSave(`/api/liquids/tank?volume_l=${v}`)) await loadLiquids();
 }
 
 /* ================================================================
@@ -2829,8 +2602,7 @@ async function manualDose(pump) {
     if (feedback) { feedback.style.display = 'block'; feedback.className = 'dose-feedback dose-feedback-pending'; feedback.textContent = `Dosaggio ${pump === 'ph_down' ? 'pH Down' : 'Nutrients'} in corso (${duration}s)...`; }
 
     try {
-        const resp = await fetch(`http://${window.location.host}/api/manual_dose/${pump}/${duration}`);
-        const data = await resp.json();
+        const data = await api(`/api/manual_dose/${pump}/${duration}`);
 
         if (data.status === 'ok') {
             reconcileSystemState();   // stato DOSING + cooldown dal server, subito
@@ -2854,7 +2626,7 @@ async function manualDose(pump) {
     } catch (e) {
         if (feedback) {
             feedback.className = 'dose-feedback dose-feedback-err';
-            feedback.textContent = 'Error di connessione: ' + e.message;
+            feedback.textContent = 'Errore di connessione: ' + e.message;
         }
         if (btn) btn.classList.remove('dosing-active');
     }
@@ -2965,21 +2737,26 @@ async function sendCommand(cmd) {
         });
     }
     try {
-        const response = await fetch(`http://${window.location.host}/api/command/${cmd}`);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
+        const data = await api(`/api/command/${cmd}`);
         if (data.status === 'error') {
             // Il server ha rifiutato (es. FSM non IDLE) → ripristina pulsanti
             showToast(data.message || 'Comando rifiutato', true);
-            if (isStartCmd) updateActionButtons('IDLE');
+            if (isStartCmd) updateActionButtons(_lastFsmState);
         } else {
             console.log('Command OK:', cmd, data);
-            if (cmd === 'stop_all') endPumpTest('Test interrotto da STOP ALL');
+            if (cmd === 'stop_all') {
+                endPumpTest('Test interrotto da STOP ALL');
+                if (_calibTest) {   // niente ml da inserire: la durata non è quella dichiarata
+                    clearTimeout(_calibTest.timer);
+                    setCalibStatus(_calibTest.bid, 'Test interrotto da STOP ALL: rifallo per calibrare.', 'err');
+                    _calibTest = null;
+                }
+            }
         }
     } catch (error) {
         console.error('Command failed:', cmd, error);
-        showToast('Command failed: ' + error.message, true);
-        if (isStartCmd) updateActionButtons('IDLE');
+        showToast('Comando non riuscito: ' + error.message, true);
+        if (isStartCmd) updateActionButtons(_lastFsmState);
     }
 }
 

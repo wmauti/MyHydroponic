@@ -13,14 +13,14 @@ Qui il ciclo viene registrato quando si chiude davvero (fine MIXING, dose
 reale), con i valori già noti alla FSM. Il DB resta la fonte per l'export CSV.
 
 Formato file (config/dose_history.json):
-  {"backfilled": bool,
-   "events": [[ts_ms, {"ph_before": .., "ph_after": .., "ec_before": ..,
+  {"events": [[ts_ms, {"ph_before": .., "ph_after": .., "ec_before": ..,
                        "ec_after": .., "source": "auto"|"manual"}], ...]}
 """
 import bisect
-import json
 import os
 import threading
+
+import config_manager
 
 # 60 giorni, non 400 come refill_log: i dosaggi possono essere decine al
 # giorno e ogni record() riscrive l'intero JSON su eMMC — la UI guarda
@@ -31,39 +31,25 @@ _RETENTION_MS = RETENTION_DAYS * 86_400_000
 _lock = threading.Lock()
 _path = None
 _events = []        # [[ts_ms, payload_dict], ...] ordinati per ts crescente
-_backfilled = False
 
 
 def init(path):
-    """Carica il log da disco. File assente o corrotto → log vuoto."""
-    global _path, _events, _backfilled
+    """Carica il log da disco. File assente → log vuoto, illeggibile → messo da parte."""
+    global _path, _events
     _path = path
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
-        evs = data.get("events", [])
-        if isinstance(evs, list):
-            _events = [[int(e[0]), dict(e[1])] for e in evs
-                       if isinstance(e, (list, tuple)) and len(e) == 2
-                       and isinstance(e[1], dict)]
-            _events.sort(key=lambda e: e[0])
-        _backfilled = bool(data.get("backfilled"))
+        evs = config_manager.read_json(path).get("events", [])
+        _events = [[int(e[0]), dict(e[1])] for e in evs
+                   if isinstance(e, (list, tuple)) and len(e) == 2 and isinstance(e[1], dict)]
+        _events.sort(key=lambda e: e[0])
         print(f"[DOSE][LOG] caricati {len(_events)} cicli da {os.path.basename(path)}")
-    except FileNotFoundError:
-        pass
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
-        print(f"[DOSE][LOG] load fail ({e}): riparto con log vuoto")
-        _events = []
-        _backfilled = False
+    except (ValueError, TypeError) as e:
+        config_manager.set_aside(path, e)
 
 
 def _save_unlocked():
-    # Scrittura atomica (.tmp + os.replace), come fsm_log/refill_log.
     try:
-        tmp = _path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"backfilled": _backfilled, "events": _events}, f)
-        os.replace(tmp, _path)
+        config_manager.save_config({"events": _events}, _path, indent=None)
     except (OSError, TypeError) as e:
         print(f"[DOSE][LOG] save fail: {e}")
 
@@ -89,26 +75,6 @@ def record(ts_ms, ph_before, ph_after, ec_before, ec_after, source, pump=None, m
         cutoff = int(ts_ms) - _RETENTION_MS
         while _events and _events[0][0] < cutoff:
             _events.pop(0)
-        _save_unlocked()
-
-
-def is_backfilled():
-    with _lock:
-        return _backfilled
-
-
-def merge_backfill(old_events):
-    """Importa una tantum i cicli storici dal DB (solo quelli precedenti al
-    primo evento già registrato nel log). old_events: [(ts_ms, payload), ...]"""
-    global _backfilled
-    with _lock:
-        first_ts = _events[0][0] if _events else None
-        merged = [[int(t), dict(p)] for t, p in old_events
-                  if first_ts is None or int(t) < first_ts]
-        if merged:
-            merged.sort(key=lambda e: e[0])
-            _events[:0] = merged
-        _backfilled = True
         _save_unlocked()
 
 

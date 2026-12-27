@@ -9,11 +9,12 @@ memoria. Il DB resta la fonte per l'export CSV (le measure refill_*
 continuano ad essere scritte).
 
 Formato file (config/refill_history.json):
-  {"backfilled": bool, "events": [[ts_ms, "ph_down"], [ts_ms, "nutrients"], ...]}
+  {"events": [[ts_ms, "ph_down"], [ts_ms, "nutrients"], ...]}
 """
-import json
 import os
 import threading
+
+import config_manager
 
 RETENTION_DAYS = 400
 _RETENTION_MS = RETENTION_DAYS * 86_400_000
@@ -21,46 +22,31 @@ _RETENTION_MS = RETENTION_DAYS * 86_400_000
 _lock = threading.Lock()
 _path = None
 _events = []        # [[ts_ms, type], ...] ordinati per ts crescente
-_backfilled = False
 
 
 def init(path):
-    """Carica il log da disco. File assente o corrotto → log vuoto."""
-    global _path, _events, _backfilled
+    """Carica il log da disco. File assente → log vuoto, illeggibile → messo da parte."""
+    global _path, _events
     _path = path
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
-        evs = data.get("events", [])
-        if isinstance(evs, list):
-            _events = [[int(e[0]), str(e[1])] for e in evs
-                       if isinstance(e, (list, tuple)) and len(e) == 2]
-            _events.sort(key=lambda e: e[0])
-        _backfilled = bool(data.get("backfilled"))
+        evs = config_manager.read_json(path).get("events", [])
+        _events = [[int(e[0]), str(e[1])] for e in evs
+                   if isinstance(e, (list, tuple)) and len(e) == 2]
+        _events.sort(key=lambda e: e[0])
         print(f"[REFILL][LOG] caricate {len(_events)} ricariche da {os.path.basename(path)}")
-    except FileNotFoundError:
-        pass
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
-        print(f"[REFILL][LOG] load fail ({e}): riparto con log vuoto")
-        _events = []
-        _backfilled = False
+    except (ValueError, TypeError) as e:
+        config_manager.set_aside(path, e)
 
 
 def _save_unlocked():
-    # audit H4/M1: scrittura atomica — scrivi su .tmp poi os.replace (atomico su
-    # POSIX). Un crash a metà json.dump lasciava il file corrotto e init() lo
-    # scartava ripartendo da vuoto, perdendo TUTTO lo storico.
     try:
-        tmp = _path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"backfilled": _backfilled, "events": _events}, f)
-        os.replace(tmp, _path)
+        config_manager.save_config({"events": _events}, _path, indent=None)
     except (OSError, TypeError) as e:
         print(f"[REFILL][LOG] save fail: {e}")
 
 
 def record(refill_type, ts_ms):
-    """Registra una ricarica (chiamata dagli endpoint refill legacy e v2)."""
+    """Registra una ricarica (chiamata da /api/liquids/refill)."""
     with _lock:
         if _path is None:
             return
@@ -68,26 +54,6 @@ def record(refill_type, ts_ms):
         cutoff = int(ts_ms) - _RETENTION_MS
         while _events and _events[0][0] < cutoff:
             _events.pop(0)
-        _save_unlocked()
-
-
-def is_backfilled():
-    with _lock:
-        return _backfilled
-
-
-def merge_backfill(old_events):
-    """Importa una tantum le ricariche storiche dal DB (solo quelle
-    precedenti al primo evento già registrato nel log)."""
-    global _backfilled
-    with _lock:
-        first_ts = _events[0][0] if _events else None
-        merged = [[int(t), str(n)] for t, n in old_events
-                  if first_ts is None or int(t) < first_ts]
-        if merged:
-            merged.sort(key=lambda e: e[0])
-            _events[:0] = merged
-        _backfilled = True
         _save_unlocked()
 
 

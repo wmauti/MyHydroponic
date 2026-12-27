@@ -57,6 +57,16 @@ class MockTimeSeriesStore:
 
         self._lock = threading.Lock()
         self._conn = self._open_db(_preferred)
+        # SIM_DB_DOWN_FOR_SEC: come il brick con InfluxDB fermo all'avvio, dà errore
+        # finché qualcuno non richiama start() a database tornato su.
+        _down = float(os.environ.get("SIM_DB_DOWN_FOR_SEC", "0"))
+        self._up_at = time.time() + _down
+        self._up = _down <= 0
+
+    def start(self):
+        if time.time() < self._up_at:
+            raise RuntimeError("Error connecting to InfluxDB (SIM)")
+        self._up = True
 
     def _open_db(self, preferred_path: str) -> sqlite3.Connection:
         """
@@ -92,6 +102,8 @@ class MockTimeSeriesStore:
         raise RuntimeError("[SIM][DB] Impossibile aprire SQLite in nessuna location")
 
     def write_sample(self, measure: str, value, ts_ms: int):
+        if not self._up:
+            raise RuntimeError("Error writing sample to InfluxDB (SIM)")
         try:
             v = float(value) if value is not None else None
             with self._lock:
@@ -115,6 +127,8 @@ class MockTimeSeriesStore:
         Legge campioni aggregati per bucket temporale.
         Ritorna lista di tuple (0, ts_ms_centro_bucket, valore_aggregato).
         """
+        if not self._up:
+            raise RuntimeError("Error reading samples from InfluxDB (SIM)")
         _AGG = {
             "mean": "AVG(value)",
             "max":  "MAX(value)",

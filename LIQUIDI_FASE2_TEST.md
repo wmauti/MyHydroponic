@@ -177,7 +177,7 @@ Spunta un punto solo dopo averlo verificato sul campo o tramite test mirato.
       è identico a Fase 1 (soglie min/max, DOSING_SEC fisso, MIXING_SEC,
       cooldown).
 - [ ] T-51: tutte le API Fase 1 (`/api/liquids`, `/api/liquids/config/...`,
-      `/api/liquids/refill/...`, `/api/liquids/pump_test/...`,
+      `/api/liquids/refill/...`, `/api/pump_test/...`,
       `/api/liquids/pump_calibrate/...`, `/api/liquids/tank`) ritornano lo
       stesso schema di prima.
 - [ ] T-52: `manual_dose` continua a funzionare (passa per il proprio path,
@@ -192,14 +192,13 @@ Necessaria per affinare i parametri PID al tuo impianto reale.
 1. PID in dry-run, ultra-conservativo. Vasca riempita a 60 L noti.
 2. Da UI, edita `dose_max_per_cycle_ml` per pH down a **1 ml** (valore basso,
    sicuro per il primo test). Salva.
-3. Forza un dosaggio manuale di 1 ml usando `POST /api/manual_dose/ph_down/2`
+3. Forza un dosaggio manuale di 1 ml usando `GET /api/manual_dose/ph_down/2` (con `X-Idro: 1`)
    (2 s × portata reale ≈ 1 ml, conferma con la card LIQUIDI).
 4. Aspetta `MIXING_SEC` (5 min) + ulteriori 2 min di assestamento.
 5. Leggi pH prima/dopo dal log `/api/dosaggio` → calcola
    `k_ph_per_ml = ΔpH / 1 ml`.
 6. Ripeti **3 volte**, prendi la media. Esempio realistico: `k_ph_per_ml ≈ -0.18`.
-7. Salva il valore in `liquids_config.json` → `bottles.ph_down.k_ph_per_ml`
-   manualmente (campo già previsto da Fase 1).
+7. Annota il valore in `docs/TARATURA.md` (`/api/liquids/efficacy` lo ricalcola da solo).
 8. Stesso procedimento per `k_ec_per_ml` su nutrients con dose 2 ml.
 
 > Una volta noti i k, si potranno ritarare Kp (regola di pollice: `Kp ≈ 1 /
@@ -211,7 +210,7 @@ Necessaria per affinare i parametri PID al tuo impianto reale.
 ## 4. Cosa NON deve mai succedere (red flags)
 
 Se uno di questi accade, **disattiva subito il PID** (UI → toggle off, o
-`POST /api/pid/config {"pid_enabled": false}`) e riapri l'indagine:
+`curl -X POST -H 'X-Idro: 1' 'http://<board>:7000/api/pid/config?pid_enabled=false'`) e riapri l'indagine:
 
 - **Overshoot grave** (pH passa < 5.5 o > 7.0 in un singolo ciclo) → riduci
   `dose_max_per_cycle_ml` o `kp`, aumenta `mixing_sec`.
@@ -248,7 +247,7 @@ esistenti sono sufficienti, come previsto in sezione C).
 
 | Cosa | Come |
 |---|---|
-| Disattiva PID immediatamente | UI: toggle "Abilita PID" off, oppure `POST /api/pid/config {"pid_enabled": false}` |
+| Disattiva PID immediatamente | UI: toggle "Abilita PID" off, oppure `curl -X POST -H 'X-Idro: 1' 'http://<board>:7000/api/pid/config?pid_enabled=false'` |
 | Stop tutte le pompe + reset FSM | `GET /api/command/stop_all` |
 | Reset lockout PID | UI: bottone "Reset lockout", oppure `GET /api/pid/reset` |
 | Reset FSM da ERROR | `GET /api/error_reset` |

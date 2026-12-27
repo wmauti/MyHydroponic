@@ -61,6 +61,7 @@ A controller that switches acid pumps on must fail in the off state. There are t
 1. **Supervisor on the MCU.** It runs every second on the Zephyr workqueue, even when `loop()` is stuck. It turns everything off if Python stops asking for sensor data for 180 s, and caps each actuator's continuous ON time (130 s for the dosing pumps, 1900 s for the others). The cut-offs reach Python and show up in the UI.
 2. **Dosing limits in Python.** Maximum dose per cycle and per hour, cooldown between doses, at most 3 attempts between two irrigations, block when a bottle is nearly empty, lockout after ineffective cycles or with a noisy sensor. The PID starts in dry-run: it computes, but does not switch the pumps on.
 3. **Board watchdog.** A system script restarts the app or the board if the bridge to the MCU stops answering. It sends Telegram alerts for these faults, low water, bottles running out, a low battery, and pH or EC out of range for hours.
+4. **Commands only from the controller's own page.** Another site open in the same browser cannot switch the pumps on. **There is no password**: anyone on your network can control the system, so never expose port `7000` to the internet; from outside use a VPN such as Tailscale.
 
 The STM32 hardware watchdog is not available in this Zephyr build: that is why the supervisor is software.
 
@@ -137,9 +138,9 @@ graph TD
 | Sensor | Pin | Notes |
 |---|---|---|
 | Temperature (NTC 10k) | `A2` | Exponential filter + moving average, 14-bit ADC |
-| pH | `A0` | mV → pH with temperature compensation, 2-point calibration |
+| pH | `A0` | mV → pH, 2-point calibration |
 | EC | `A1` | Voltage → mS/cm, linear 2-point calibration |
-| Float switch | `13` | `INPUT_PULLUP`, HIGH = OK, hardware and software debounce |
+| Float switch | `13` | `INPUT_PULLUP`, open = OK, hardware and software debounce. With `FLOAT_CLOSED_IS_OK 1` in the sketch, closed = OK: a disconnected cable reads as "level low" |
 | Ultrasonic (optional) | `D0`/`D1` | `Serial1` at 9600 baud; on an invalid reading it falls back to the float switch |
 
 | Actuator | Pin | Logic |
@@ -165,7 +166,7 @@ pip install -r requirements_sim.txt
 SIM_MODE=1 SIM_PORT=5001 python3 main.py
 ```
 
-The UI is at `http://localhost:5001`. There is no test suite: `pid_controller.py`, `dose_log.py`, `fsm_log.py` and `litime_battery.py` have a self-check you run with `python3 <file>`.
+The UI is at `http://localhost:5001`. `python3 evals/sim_eval.py` runs the state machine through eight scenarios, bridge faults included (`--fast` for the static checks only). `config_manager.py`, `command_guard.py`, `pid_controller.py`, `dose_log.py`, `fsm_log.py` and `litime_battery.py` have a self-check you run with `python3 <file>`.
 
 ## Installing on the board
 
@@ -201,7 +202,7 @@ Everything is set from the UI. The configuration ends up in `config/config.json`
 }
 ```
 
-The same folder holds the PID parameters (`pid_config.json`), the bottles (`liquids_config.json`), the histories (`*_history.json`) and the pH calibration (`phdata.txt`).
+The same folder holds the PID parameters (`pid_config.json`), the bottles (`liquids_config.json`), the histories (`*_history.json`) and the pH calibration (`phdata.txt`). An unreadable file is never overwritten: it is renamed to `.rotto-<date>`, factory values take over and the UI says so.
 
 **Offline**: if the time can't be fetched from the internet and the RTC battery is flat, the state machine pauses until the time is valid. Set it with `/api/set_time/{y}/{m}/{d}/{hh}/{mm}`.
 

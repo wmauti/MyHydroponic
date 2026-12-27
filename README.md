@@ -61,6 +61,7 @@ Un controller che accende pompe di acido deve fallire spento. Le protezioni sono
 1. **Supervisore sull'MCU.** Gira ogni secondo sulla workqueue di Zephyr, anche se `loop()` è bloccato. Spegne tutto se Python non chiede i sensori per 180 s e limita ogni attuatore a un tempo massimo di accensione continua (130 s le pompe dosatrici, 1900 s le altre). I tagli arrivano a Python e compaiono in UI.
 2. **Limiti del dosaggio in Python.** Dose massima per ciclo e all'ora, cooldown tra le dosi, al massimo 3 tentativi tra due irrigazioni, blocco con bottiglia quasi vuota, lockout dopo cicli inefficaci o con sensore rumoroso. Il PID parte in dry-run: calcola, ma non accende le pompe.
 3. **Watchdog della board.** Uno script di sistema riavvia l'app o la board se il bridge verso l'MCU smette di rispondere. Avvisa su Telegram di questi guasti, dell'acqua bassa, delle bottiglie quasi finite, della batteria scarica e di pH o EC fuori soglia da ore.
+4. **Comandi solo dalla pagina dell'impianto.** Un altro sito aperto nello stesso browser non può accendere le pompe. **Non c'è una password**: chi è nella tua rete può comandare l'impianto, quindi non esporre la porta `7000` su internet; da fuori usa una VPN come Tailscale.
 
 Il watchdog hardware dell'STM32 non è disponibile in questa build di Zephyr: per questo il supervisore è software.
 
@@ -137,9 +138,9 @@ graph TD
 | Sensore | Pin | Note |
 |---|---|---|
 | Temperatura (NTC 10k) | `A2` | Filtro esponenziale + media mobile, ADC 14 bit |
-| pH | `A0` | mV → pH con compensazione di temperatura, calibrazione a 2 punti |
+| pH | `A0` | mV → pH, calibrazione a 2 punti |
 | EC | `A1` | Tensione → mS/cm, calibrazione lineare a 2 punti |
-| Galleggiante | `13` | `INPUT_PULLUP`, HIGH = OK, debounce hardware e software |
+| Galleggiante | `13` | `INPUT_PULLUP`, aperto = OK, debounce hardware e software. Con `FLOAT_CLOSED_IS_OK 1` nello sketch, chiuso = OK: un cavo staccato si legge "livello basso" |
 | Ultrasuoni (opzionale) | `D0`/`D1` | `Serial1` a 9600 baud; se la lettura non è valida si torna al galleggiante |
 
 | Attuatore | Pin | Logica |
@@ -165,7 +166,7 @@ pip install -r requirements_sim.txt
 SIM_MODE=1 SIM_PORT=5001 python3 main.py
 ```
 
-La UI è su `http://localhost:5001`. Non c'è una suite di test: `pid_controller.py`, `dose_log.py`, `fsm_log.py` e `litime_battery.py` hanno un self-check che si lancia con `python3 <file>`.
+La UI è su `http://localhost:5001`. `python3 evals/sim_eval.py` prova la macchina a stati in otto scenari, guasti del bridge compresi (`--fast` per i soli controlli statici). `config_manager.py`, `command_guard.py`, `pid_controller.py`, `dose_log.py`, `fsm_log.py` e `litime_battery.py` hanno un self-check che si lancia con `python3 <file>`.
 
 ## Installazione sulla board
 
@@ -201,7 +202,7 @@ Tutto si regola dalla UI. La configurazione finisce in `config/config.json`; i d
 }
 ```
 
-Nella stessa cartella stanno i parametri del PID (`pid_config.json`), le bottiglie (`liquids_config.json`), gli storici (`*_history.json`) e la calibrazione del pH (`phdata.txt`).
+Nella stessa cartella stanno i parametri del PID (`pid_config.json`), le bottiglie (`liquids_config.json`), gli storici (`*_history.json`) e la calibrazione del pH (`phdata.txt`). Un file illeggibile non viene sovrascritto: è rinominato in `.rotto-<data>`, partono i valori di fabbrica e la UI lo segnala.
 
 **Senza rete**: se l'ora non arriva da internet e l'RTC ha la batteria scarica, la macchina a stati si ferma finché l'ora non è valida. Si imposta da `/api/set_time/{y}/{m}/{d}/{hh}/{mm}`.
 

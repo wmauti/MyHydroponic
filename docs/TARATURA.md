@@ -6,10 +6,11 @@ Valori e misure di **questo** impianto: vasca da 60 L, vasi olandesi, bottiglie 
 
 | Parametro | pH | EC |
 |---|---|---|
-| Kp | 20 ml per unità di pH | 100 ml per mS/cm |
-| Dose massima per ciclo | 8 ml | 37 ml |
-| Dose massima all'ora | 24 ml | 110 ml |
+| Kp | 20 ml per unità di pH | 160 ml per mS/cm |
+| Dose massima per ciclo | 8 ml | 148 ml (2 minuti di pompa) |
+| Dose massima all'ora | 24 ml | 148 ml |
 | Durata minima della dose | 4 s | 15 s |
+| Durata massima della dose | 30 s | 120 s |
 | Lockout per cicli inefficaci | 6 h | 6 h |
 
 Stanno in `config/pid_config.json` e si cambiano dalla scheda Dosing, tranne `lockout_ineffective_sec`, che richiede di modificare il file e riavviare l'app. I default nel codice sono molto più bassi: con questo impianto davano dosi troppo piccole per essere misurate.
@@ -23,6 +24,8 @@ La pompa dei nutrienti va a impulsi: oltre 30 s di pompa la dose si spezza in im
 | pH Down, a fine `MIXING` | 0,008–0,010 pH |
 | pH Down, dopo l'irrigazione successiva | 0,006–0,007 pH |
 | Nutrienti | circa 0,0013 mS/cm |
+
+Il 26/12/2026 i nutrienti hanno reso circa 0,0010–0,0011 mS/cm per ml (due dosi da 37 ml: +0,036 e +0,040; una da 148 ml a impulsi: +0,156), l'80% del valore qui sopra. Portata della pompa sotto i 74 ml/min o soluzione più diluita: non misurato. Durante la dose la sonda sale molto più del vero (1,61 contro 0,95 a vasca mescolata): vale solo la lettura a fine `MIXING`.
 
 ## Da tenere presente
 

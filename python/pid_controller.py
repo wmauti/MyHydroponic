@@ -31,13 +31,14 @@ avvio con i default consigliati nel design doc).
 from __future__ import annotations
 
 import copy
-import json
 import math
 import os
 import threading
 import time
 from collections import deque
 from typing import Optional
+
+import config_manager
 
 
 # ============================================================================
@@ -183,25 +184,9 @@ _setpoints = {"ph": 6.0, "ec": 1.5}
 # Persistenza
 # ============================================================================
 
-def _deep_merge(base, override):
-    out = copy.deepcopy(base)
-    if not isinstance(override, dict):
-        return out
-    for k, v in override.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = v
-    return out
-
-
 def _save_unlocked() -> None:
-    if _path is None:
-        return
-    tmp = _path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(_cfg, f, indent=2)
-    os.replace(tmp, _path)
+    if _path is not None:
+        config_manager.save_config(_cfg, _path)
 
 
 def init(path: str = "pid_config.json",
@@ -215,21 +200,7 @@ def init(path: str = "pid_config.json",
     global _cfg, _path
     with _lock:
         _path = path
-        if not os.path.exists(path):
-            print(f"[PID] {path} non esiste, creo con default (dry-run)")
-            _cfg = copy.deepcopy(DEFAULT_PID_CONFIG)
-            try:
-                _save_unlocked()
-            except (PermissionError, OSError) as e:
-                print(f"[PID] impossibile creare {path} ({e}), uso default in-memory")
-        else:
-            try:
-                with open(path, "r") as f:
-                    loaded = json.load(f)
-                _cfg = _deep_merge(DEFAULT_PID_CONFIG, loaded)
-            except (json.JSONDecodeError, ValueError, OSError) as e:
-                print(f"[PID] {path} corrotto ({e}), uso default in-memory")
-                _cfg = copy.deepcopy(DEFAULT_PID_CONFIG)
+        _cfg = config_manager.load_config(path, DEFAULT_PID_CONFIG)
         _setpoints["ph"] = float(ph_setpoint)
         _setpoints["ec"] = float(ec_setpoint)
         # All'avvio resetta integratori (lezione L del design doc)
@@ -314,11 +285,6 @@ def update_config(fields: dict) -> dict:
         return copy.deepcopy(_cfg)
 
 
-def get_config() -> dict:
-    with _lock:
-        return copy.deepcopy(_cfg)
-
-
 def is_enabled() -> bool:
     """True se il PID può attivare fisicamente le pompe.
 
@@ -370,6 +336,15 @@ def _compute_error(kind: str, measured: float) -> float:
     if kind == "ph":
         return float(measured) - sp
     return sp - float(measured)
+
+
+# Fuori da qui non è acqua: è una sonda staccata o in corto (a 0 V si legge pH 15.45, EC 0).
+_PLAUSIBLE = {"ph": (2.0, 11.0), "ec": (0.05, 10.0)}
+
+
+def plausible(kind: str, v: float) -> bool:
+    lo, hi = _PLAUSIBLE[kind]
+    return lo <= v <= hi   # NaN → False
 
 
 def compute(kind: str, measured: float,
@@ -432,7 +407,7 @@ def compute(kind: str, measured: float,
     # read_PH() ritorna NaN con calibrazione degenere: senza questo guard il NaN
     # entrava nell'integratore (NaN per sempre) e il loop smetteva di dosare
     # in silenzio fino al riavvio.
-    if not math.isfinite(out["measured"]):
+    if not plausible(kind, out["measured"]):
         out["reason"] = "lettura sensore non valida"
         return out
 
@@ -724,7 +699,7 @@ def _demo():
     r = apply_pump_flow(compute("ph", 6.2, now_sec=t0 + 20100), 30.0)          # 0.3 ml → 1 s
     assert r["duration_sec"] == 1 and abs(r["dose_ml"] - 0.5) < 1e-9
     update_config({"ph": {"kp": -1, "dose_max_sec": 999}})
-    assert get_config()["ph"]["kp"] == 1.0 and get_config()["ph"]["dose_max_sec"] == 120
+    assert _cfg["ph"]["kp"] == 1.0 and _cfg["ph"]["dose_max_sec"] == 120
     # Efficacia: un calo sotto min_improvement (0.03) è rumore, non successo
     assert check_effectiveness("ph", 0.5, 0.49)["ineffective"] and _ph_loop.ineffective_count == 1
     assert not check_effectiveness("ph", 0.5, 0.40)["ineffective"] and _ph_loop.ineffective_count == 0

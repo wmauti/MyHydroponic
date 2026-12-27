@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <math.h>
 
 // Compatibilità PROGMEM cross-platform.
 // L'UNO Q monta un STM32U585 (ARM Cortex-M33), NON un AVR: la flash è
@@ -85,7 +86,9 @@ static int16_t _ntc_lookup(uint16_t R) {
   uint16_t rLast = pgm_read_word(&ntc_rTable[NTC_NPOINTS - 1]);
 
   auto _interp = [](uint16_t r1, uint16_t r2, int16_t t1, int16_t t2, uint16_t R) -> int16_t {
-    return t1 + (int32_t)(r1 - R) * (t2 - t1) / (int32_t)(r1 - r2);
+    // Logaritmica come la curva dell'NTC: la lineare sbagliava fino a 0,6 °C tra due punti.
+    // R minimo 1: sonda in corto = 300 °C, che Python riconosce come impossibile.
+    return t1 + lroundf((t2 - t1) * logf((float)r1 / (R ? R : 1)) / logf((float)r1 / r2));
   };
 
   if (R >= r0)

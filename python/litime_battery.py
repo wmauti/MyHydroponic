@@ -6,8 +6,8 @@ container è un vicolo cieco. Il BLE lo fa `litime_host_read.py` SULL'HOST (dove
 BlueZ è raggiungibile), che scrive `config/battery_state.json`; qui lo leggiamo.
 Il file vive nell'app-dir, bind-mountata host↔container, quindi entrambi lo vedono.
 
-Questo modulo tiene anche il parser del frame (`_parse`, `find_frame`) — porta gli
-offset del prototipo `litime_reader.ino`, validati sulla batteria reale — così
+Questo modulo tiene anche il parser del frame (`_parse`, `find_frame`) — gli
+offset sono validati sulla batteria reale — così
 host-reader e self-check condividono la stessa logica.
 
 In SIM (sviluppo locale) non c'è host-reader: `start()` avvia un thread che
@@ -71,7 +71,7 @@ def snapshot():
 def _parse(p):
     """Decodifica un frame BMS (105 byte). Ritorna dict o None se corto/checksum KO.
 
-    Offset identici a parsePacket() in litime_reader.ino, validati sulla batteria reale.
+    Offset validati sulla batteria reale.
     """
     if len(p) < 105:
         return None
@@ -93,7 +93,7 @@ def _parse(p):
         "cycles": le16(100),
         "cap_remaining_ah": le16(62) / 100.0,   # 87.7 / 105 Ah = 83.5% con SOC 83
         "cap_full_ah": le16(64) / 100.0,
-        "temps": [le16(52), le16(54)],    # scala incerta (come nel .ino)
+        "temps": [le16(52), le16(54)],    # scala incerta
     }
 
 
@@ -127,7 +127,7 @@ def _run_sim():
         time.sleep(3)
 
 
-def start(sim=False, config=None):
+def start(sim=False):
     """SIM: avvia il writer simulato. Reale: no-op (il BLE lo fa litime_host_read.py via cron)."""
     if sim:
         threading.Thread(target=_run_sim, daemon=True, name="litime-battery-sim").start()

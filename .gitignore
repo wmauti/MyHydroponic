@@ -37,6 +37,8 @@ WIKI.md
 content.md
 hot.md
 /index.md
+/datasheet.md
+/ABX00162-ABX00173-datasheet.md
 
 # Backup della board (contengono InfluxDB e credenziali)
 backups/

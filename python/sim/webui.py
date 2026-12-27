@@ -13,6 +13,8 @@ import inspect
 import os
 import re
 
+import command_guard
+
 try:
     from flask import Flask, jsonify, request as flask_request, send_from_directory
     from flask_socketio import SocketIO
@@ -46,7 +48,7 @@ class MockWebUI:
         ui.send_message("event_name", {"key": "value"})
     """
 
-    def __init__(self):
+    def __init__(self, cors_origins="*"):
         global _webui_instance
         _webui_instance = self
 
@@ -61,9 +63,15 @@ class MockWebUI:
         self._app.config["SECRET_KEY"] = "sim_hydroponics"
         self._sio = SocketIO(
             self._app,
-            cors_allowed_origins="*",
             async_mode="threading",
         )
+
+        # Stessa regola del middleware vero: altrimenti in SIM non si prova mai.
+        @self._app.before_request
+        def _guard():
+            if not command_guard.allowed(flask_request.method, flask_request.path,
+                                         flask_request.headers):
+                return jsonify(command_guard.REFUSED), 403
 
         # ── File statici: assets/index.html + tutto il resto ─────────────
         @self._app.route("/")
@@ -87,8 +95,7 @@ class MockWebUI:
         Conversioni automatiche:
           {param}  →  <param>   (path params Flask)
           handler(pump, duration="")  →  path + query string mergiati
-          handler(request=None, ...)  →  oggetto flask.request iniettato
-        """
+                """
         if not _HAVE_FLASK:
             return
 
@@ -97,7 +104,6 @@ class MockWebUI:
         ep_name = re.sub(r"[^a-zA-Z0-9_]", "_", f"{method}_{path}") + f"_{self._ep_count}"
 
         sig = inspect.signature(handler)
-        has_request = "request" in sig.parameters
         valid_params = set(sig.parameters.keys())
 
         def _view(**path_kwargs):
@@ -107,10 +113,7 @@ class MockWebUI:
             for k, v in flask_request.args.items():
                 if k not in kwargs:
                     kwargs[k] = v
-            # 3) se il handler vuole request, passa l'oggetto Flask
-            if has_request:
-                kwargs["request"] = flask_request
-            # 4) filtra solo i param dichiarati nella firma
+            # 3) filtra solo i param dichiarati nella firma
             filtered = {k: v for k, v in kwargs.items() if k in valid_params}
             try:
                 result = handler(**filtered)

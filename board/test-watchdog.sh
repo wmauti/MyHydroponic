@@ -21,8 +21,7 @@ for c in systemctl sleep modprobe; do
 	chmod +x "$TMP/bin/$c"
 done
 # timeout: registra la chiamata ed esegue davvero il comando dato a `su -c`, contro un
-# arduino-app-cli finto. Con $TMP/cli_old fa la 0.13, che non conosce --force. Ogni
-# riavvio riuscito finisce in $TMP/restarted.
+# arduino-app-cli finto, che scrive ogni riavvio in $TMP/restarted.
 cat >"$TMP/bin/timeout" <<EOF
 #!/bin/sh
 echo "timeout \$*" >>"$TMP/calls"
@@ -31,7 +30,6 @@ sh -c "\$a"
 EOF
 cat >"$TMP/bin/arduino-app-cli" <<EOF
 #!/bin/sh
-case "\$*" in *--force*) [ -f "$TMP/cli_old" ] && { echo "unknown flag: --force"; exit 1; } ;; esac
 echo "\$*" >>"$TMP/restarted"
 EOF
 chmod +x "$TMP/bin/timeout" "$TMP/bin/arduino-app-cli"
@@ -49,6 +47,7 @@ logs)
 	*) cat "$TMP/sensors" 2>/dev/null || true ;;
 	esac ;;
 ps) cat "$TMP/ps" 2>/dev/null || echo idroponica-main-1 ;; # file vuoto = container fermo
+inspect) cat "$TMP/db" 2>/dev/null || echo healthy ;;   # salute di InfluxDB
 *) echo "docker \$*" >>"$TMP/calls" ;;
 esac
 EOF
@@ -206,11 +205,7 @@ assert "in pausa: non tocca niente" "$(calls | wc -l)" "$before"
 assert "in pausa: non conta i fallimenti" "$(cat "$TMP/state/fails" 2>/dev/null || echo 0)" "0"
 
 echo "1" >"$TMP/pause"   # scadenza nel 1970 = pausa finita
-touch "$TMP/cli_old"
-rm -f "$TMP/restarted"
 run
-assert "app-cli 0.13, senza --force: riavvia lo stesso, una volta" "$(cat "$TMP/restarted")" "app restart $TMP/app"
-rm -f "$TMP/cli_old"
 assert "pausa scaduta: torna a intervenire" "$(calls | grep -c 'app restart')" "2"
 [ -f "$TMP/pause" ] && { echo "FAIL: il file di pausa scaduto andava rimosso"; exit 1; }
 
@@ -366,8 +361,6 @@ run
 assert "bottiglia bassa: ritenta e avvisa" "$(tg 'Nutrienti EC: 40 ml (4%)')" "1"
 run
 assert "bottiglia bassa: non ripete" "$(tg 'Nutrienti EC: 40')" "1"
-ago ec.since 99999
-rm -f "$TMP/state/alert_ec.since"
 run
 assert "EC bassa per bottiglia vuota: un messaggio solo" "$(ls "$TMP/state" | grep -c alert_ec)-$(tg 'EC 0.70')" "0-0"
 ago bottle_nutrients.sent 90000
@@ -427,6 +420,32 @@ assert "acqua chiusa, basso da 2 ore: avvisa una volta" "$(tg 'Acqua bassa.*Tra 
 water true null
 run
 assert "livello risalito: lo dice" "$(tg 'Livello dell.acqua tornato')" "1"
+
+sys() { printf '{"state":"IDLE","state_elapsed_sec":60,"alerts":{"files":"File illeggibile","database":%s}}' "$1" >"$TMP/status.json"; }
+sys '"Database fermo"'
+run
+ago database.since 1000
+run
+run
+assert "guasto che l'app sa di avere: avvisa una volta" "$(tg 'Database fermo')" "1"
+assert "un altro guasto ha i suoi tempi" "$(tg 'File illeggibile')" "0"
+sys null
+run
+assert "guasto rientrato: lo dice" "$(tg 'Database: tornato a posto')" "1"
+
+# Database: un giro fermo può essere il backup, al secondo si riavvia.
+echo unhealthy >"$TMP/db"
+run
+assert "database fermo da un giro: aspetta" "$(calls | grep -c 'docker restart')-$(tg 'Database dello storico')" "0-0"
+ago db.since 300
+run
+assert "al secondo giro lo riavvia e avvisa" "$(calls | grep -c 'docker restart idroponica-dbstorage-influx-1')-$(tg 'Database dello storico fermo')" "1-1"
+: >"$TMP/db"
+run
+assert "docker non risponde: non è un guasto del database" "$(calls | grep -c 'docker restart')" "1"
+rm "$TMP/db"
+run
+assert "database ripartito: lo dice" "$(tg 'Database dello storico di nuovo attivo')" "1"
 
 # Un file di stato troncato da uno spegnimento non deve zittire gli avvisi né il resto.
 liq 50 4

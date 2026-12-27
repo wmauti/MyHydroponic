@@ -51,7 +51,7 @@
 #define _OLED_REFRESH_MS 500    // refresh statico ogni 500ms (2 FPS, era ~10 FPS)
 // Un messaggio (FAILSAFE, POMPA OFF, ORA NON VALIDA) blocca le slide per questo
 // tempo: più dell'intervallo max di Python (120 s), così chi lo ripete a ogni
-// ciclo lo tiene su di continuo. Scade da solo: Python non chiama oled_clear_msg.
+// ciclo lo tiene su di continuo. Scade da solo.
 #define _OLED_MSG_HOLD_MS 150000UL
 
 static SSD1306I2CMin _oled(OLED_W, OLED_H, &Wire, OLED_RESET);

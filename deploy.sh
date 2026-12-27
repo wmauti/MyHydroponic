@@ -3,9 +3,9 @@
 #   1. controlli pre-deploy in locale: working tree pulito, py_compile, self-check,
 #      archivio completo (guardia contro .gitattributes/file non tracciati)
 #   2. gate FSM: non si deploya con un ciclo in corso (override: FORCE=1 ./deploy.sh)
-#   3. stop app → sync atomico del solo codice → restart (arduino-app-cli)
+#   3. invio del codice, poi stop → scambio → restart in un comando solo sulla board
 #      config/ e data/ (InfluxDB) sulla board NON vengono toccati
-#   4. health check API + mcu_healthy + retention InfluxDB rimessa a 1 anno (il restart
+#   4. health check API + lettura vera dei sensori + retention InfluxDB rimessa a 1 anno (il restart
 #      la resetta a 7 giorni) + pulizia (docker, log batteria)
 #
 # Rollback: git checkout <commit-buono> -- . && commit, poi ./deploy.sh
@@ -20,13 +20,19 @@ SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
 git diff --quiet && git diff --cached --quiet \
     || { echo "ERRORE: working tree sporco — committa prima di deployare"; exit 1; }
 
+# git archive prende solo i file tracciati: un modulo nuovo mai aggiunto a git arriverebbe
+# mancante e l'app non partirebbe.
+NEW=$(git ls-files --others --exclude-standard python assets sketch)
+[ -z "$NEW" ] || { echo "ERRORE: file nuovi mai aggiunti a git: $NEW"; exit 1; }
+
 echo "→ py_compile (un errore di sintassi non deve arrivare sulla board)"
 (cd python && python3 -m py_compile ./*.py) \
     || { echo "ERRORE: python non compila"; exit 1; }
 
 echo "→ self-check (dosi, log e batteria non devono arrivare rotti sulla board)"
 (cd python && python3 pid_controller.py && python3 dose_log.py \
-    && python3 fsm_log.py && python3 litime_battery.py) \
+    && python3 fsm_log.py && python3 litime_battery.py \
+    && python3 config_manager.py && python3 command_guard.py) \
     || { echo "ERRORE: self-check fallito"; exit 1; }
 
 echo "→ verifica completezza archivio"
@@ -58,28 +64,27 @@ case "$STATE" in
         fi ;;
 esac
 
-echo "→ stop app"
-$SSH "$BOARD" "arduino-app-cli app stop $APP" || true
-
-# Sync atomico: il tar (il passaggio che attraversa la rete) viene estratto in
-# una dir temporanea PRIMA di rimuovere il codice vecchio — un drop SSH a metà
-# non lascia l'app smontata. rm+cp sono locali alla board.
-echo "→ sync codice ($(git rev-parse --short HEAD)) — config/ e data/ intatti"
+# Tutto ciò che attraversa la rete arriva PRIMA dello stop, in una cartella a parte: se la
+# connessione cade qui, l'impianto non se ne accorge.
+echo "→ invio codice ($(git rev-parse --short HEAD))"
 git archive HEAD | $SSH "$BOARD" "
   set -e
   rm -rf $APP.new && mkdir -p $APP.new
   tar -xf - -C $APP.new
   [ -f $APP.new/python/main.py ] || { echo 'estrazione incompleta'; exit 1; }
   rm -rf $APP.new/config                       # mai toccare i config vivi
-  cd $APP
-  rm -rf python assets sketch docs ./*.md LICENSE app.yaml
-  cp -a $APP.new/. $APP/
-  rm -rf $APP.new
 "
 
-echo "→ restart app (compila sketch + provisioning: può richiedere minuti)"
+# Stop, scambio e avvio in un comando solo, staccato dalla sessione: se la connessione cade a
+# metà la board finisce da sola, invece di restare con l'impianto spento.
 # --force: da app-cli 0.15 il restart può essere una ricarica veloce, che non ricarica lo sketch
-$SSH "$BOARD" "arduino-app-cli app restart --force $APP"
+echo "→ stop, scambio del codice e riavvio (compila lo sketch: può richiedere minuti)"
+$SSH "$BOARD" "setsid sh -c '
+  arduino-app-cli app stop $APP
+  cd $APP && rm -rf python assets sketch docs ./*.md LICENSE app.yaml \\
+    && cp -a $APP.new/. $APP/ && rm -rf $APP.new
+  arduino-app-cli app restart --force $APP
+' > /tmp/idro-deploy.log 2>&1 < /dev/null & wait \$!; rc=\$?; cat /tmp/idro-deploy.log; exit \$rc"
 
 # Idempotente: garantisce l'autostart al boot (la board ha reboot spontanei;
 # senza default l'app resterebbe spenta finché qualcuno non la riavvia a mano)
@@ -97,12 +102,14 @@ for i in $(seq 1 36); do
   fi
 done
 
-# MCU: lo sketch flash può fallire in modo silenzioso (visto un verify failed)
-if curl -s -m 8 "$API" | grep -q '"mcu_healthy": *true'; then
-    echo "OK: mcu_healthy"
-else
-    echo "ATTENZIONE: mcu_healthy=false — MCU non risponde al bridge (sketch flash?)"
-fi
+# MCU: lo sketch flash può fallire in modo silenzioso (visto un verify failed). Si chiede una
+# lettura vera: mcu_healthy parte da true e nel primo minuto direbbe OK anche a MCU muto.
+for i in $(seq 1 12); do
+  SENS=$(curl -s -m 15 "${API%/*}/current_sensors" || true)
+  case "$SENS" in *'"status":"ok"'* | *'"status": "ok"'*) echo "OK: l'MCU risponde"; break ;; esac
+  [ "$i" = 12 ] && echo "ATTENZIONE: nessuna lettura dall'MCU — sketch non caricato?"
+  sleep 5
+done
 
 # Retention del bucket: il restart qui sopra ricrea il container InfluxDB e App Lab la
 # rimette al default di 168h (visto al deploy del 23/09/2026). Lasciata cosi', il servizio

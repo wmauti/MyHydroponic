@@ -19,6 +19,13 @@
 #  define OLED_ENABLED 0
 #endif
 
+// Contatto del galleggiante quando il livello è OK: 0 = aperto (cavo staccato = "OK", pompe a
+// secco), 1 = chiuso (cavo staccato = livello basso). Cambiarlo solo insieme al contatto vero:
+// se non corrispondono, vasca vuota si legge "OK" e vasca piena fa aprire il rabbocco.
+#ifndef FLOAT_CLOSED_IS_OK
+#  define FLOAT_CLOSED_IS_OK 0
+#endif
+
 #include <array>
 #include <Wire.h>
 #include "oled_display.h" // driver OLED SSD1306 128x64 I2C locale
@@ -138,14 +145,6 @@ void oledShowMsg2(String text)
     oled_show_msg2(text);
 }
 
-// Pulisce zona messaggi (callback Bridge: "oled_clear_msg")
-void oledClearMsg()
-{
-  oledEnsureReady("clear");
-  if (lcdReady)
-    oled_clear_msg();
-}
-
 // Riceve da Python i valori sensori GIÀ convertiti e li invia all'OLED
 // array[0]: temp_c | array[1]: ph | array[2]: ec_us | array[3]: 1.0=OK 0.0=LOW
 void oledPushSensors(std::array<float, 4> data)
@@ -251,6 +250,7 @@ static Actuator _act[ACT_COUNT] = {
 static volatile uint8_t _capTrippedMask = 0; // bit i: attuatore i spento per tempo max (lo consuma loop())
 // Stessi interventi per Python (6a voce di get_sensor_data). Maschera separata:
 // loop() azzera la sua ogni ~5 ms, Python legge ogni ≤120 s e non vedrebbe nulla.
+// La azzera solo cut_ack, non la lettura: con la risposta persa il taglio spariva.
 // bit i = attuatore i spento dal supervisore; CUT_FAILSAFE_BIT = causa heartbeat
 // perso (senza: tempo max di accensione).
 #define CUT_FAILSAFE_BIT 0x80u
@@ -358,34 +358,43 @@ void refillValveOff()
 
 // Debounce hardware float switch con hysteresis: 10 letture x 500 µs = 5 ms totali.
 // Transizioni richiedono 8/10 campioni concordi → rigetta burst EMI su cavi lunghi.
-// Stato iniziale HIGH (vaso pieno) — assume livello OK al boot.
+// Stato iniziale OK (vaso pieno).
 // (fix bug #10: ridotto da 5000 µs a 500 µs per minimizzare il blocco del loop MCU,
 //  da 50 ms totali a 5 ms totali — sufficiente per debounce meccanico del galleggiante)
 static bool _readFloatDebounced()
 {
   static bool lastState = true;
-  uint8_t high_count = 0;
+  uint8_t ok_count = 0;
   for (uint8_t i = 0; i < 10; i++)
   {
-    if (digitalRead(Config::Pins::SENSOR_FLOAT) == HIGH)
-      high_count++;
+    if (digitalRead(Config::Pins::SENSOR_FLOAT) == (FLOAT_CLOSED_IS_OK ? LOW : HIGH))
+      ok_count++;
     delayMicroseconds(500);
   }
-  if (lastState && high_count <= 2)
+  if (lastState && ok_count <= 2)
   {
-    lastState = false; // HIGH→LOW: servono ≥8/10 letture LOW
+    lastState = false; // OK→basso: servono ≥8/10 letture basse
   }
-  else if (!lastState && high_count >= 8)
+  else if (!lastState && ok_count >= 8)
   {
-    lastState = true; // LOW→HIGH: servono ≥8/10 letture HIGH
+    lastState = true; // basso→OK: servono ≥8/10 letture OK
   }
   return lastState;
 }
 
+// Media di 16 letture ADC: stesso valore, meno rumore (il PID scarta le letture rumorose).
+static float _readVolts(uint8_t pin)
+{
+  uint32_t sum = 0;
+  for (uint8_t i = 0; i < 16; i++)
+    sum += analogRead(pin);
+  return sum / 16.0f * (Config::Params::VOLTAGE_REFERENCE / (float)Config::Params::ADC_MAX);
+}
+
 // array[0]: temp_c | array[1]: EC raw V | array[2]: pH raw mV
 // array[3]: 1.0=galleggiante OK 0.0=LOW | array[4]: distanza ultrasuoni cm (-1.0 se non valida)
-// array[5]: attuatori spenti dal supervisore dall'ultima chiamata (_cutRpcMask,
-//           letta e azzerata qui; bit = ordine ACT_*, 0x80 = per heartbeat perso)
+// array[5]: attuatori spenti dal supervisore e non ancora confermati da Python con
+//           cut_ack (_cutRpcMask; bit = ordine ACT_*, 0x80 = per heartbeat perso)
 std::array<float, 6> get_sensor_data()
 {
   // Heartbeat failsafe: Python è vivo e sta interrogando i sensori.
@@ -395,8 +404,8 @@ std::array<float, 6> get_sensor_data()
 
   float temp_c = ntc_getAverage();
   bool rawFloat = _readFloatDebounced();
-  float rawECVoltage = analogRead(Config::Pins::SENSOR_EC) * (Config::Params::VOLTAGE_REFERENCE / (float)Config::Params::ADC_MAX);
-  float rawPHVoltage = analogRead(Config::Pins::SENSOR_PH) * (Config::Params::VOLTAGE_REFERENCE / (float)Config::Params::ADC_MAX) * 1000.0f;
+  float rawECVoltage = _readVolts(Config::Pins::SENSOR_EC);
+  float rawPHVoltage = _readVolts(Config::Pins::SENSOR_PH) * 1000.0f;
   float levelCm = ultrasonic_getDistance(); // cache aggiornata in loop() (non bloccante)
 
   LOG("T:");
@@ -413,8 +422,13 @@ std::array<float, 6> get_sensor_data()
   else
     LOGLN(levelCm, 1);
 
-  uint8_t cut = __atomic_exchange_n(&_cutRpcMask, 0, __ATOMIC_RELAXED);
-  return {temp_c, rawECVoltage, rawPHVoltage, rawFloat ? 1.0f : 0.0f, levelCm, (float)cut};
+  return {temp_c, rawECVoltage, rawPHVoltage, rawFloat ? 1.0f : 0.0f, levelCm, (float)_cutRpcMask};
+}
+
+// Solo i bit ricevuti: un taglio arrivato nel frattempo resta da segnalare.
+void cutAck(int32_t mask)
+{
+  __atomic_fetch_and(&_cutRpcMask, (uint8_t)~mask, __ATOMIC_RELAXED);
 }
 
 // =============================================================
@@ -423,6 +437,20 @@ std::array<float, 6> get_sensor_data()
 
 void setup()
 {
+  // Prima di tutto il resto: Bridge.begin() aspetta la risposta del router senza timeout.
+  // Tutto spento all'avvio (logica attiva-bassa). pinMode(OUTPUT) nel core
+  // Zephyr configura il pin già LOW = acceso: OFF subito dopo ogni pinMode,
+  // non dopo averli configurati tutti.
+  for (uint8_t i = 0; i < ACT_COUNT; i++)
+  {
+    pinMode(_act[i].pin, OUTPUT);
+    actuatorSet(i, false);
+  }
+
+  // Supervisore attivo prima di registrare gli RPC: nessun ON senza tetto.
+  k_work_init_delayable(&_supervisorWork, supervisorTick);
+  k_work_schedule(&_supervisorWork, K_MSEC(1000));
+
   Bridge.begin();
   Monitor.begin(9600);
 
@@ -441,30 +469,18 @@ void setup()
 
   pinMode(Config::Pins::SENSOR_FLOAT, INPUT_PULLUP);
 
-  // Tutto spento all'avvio (logica attiva-bassa). pinMode(OUTPUT) nel core
-  // Zephyr configura il pin già LOW = acceso: OFF subito dopo ogni pinMode,
-  // non dopo averli configurati tutti.
-  for (uint8_t i = 0; i < ACT_COUNT; i++)
-  {
-    pinMode(_act[i].pin, OUTPUT);
-    actuatorSet(i, false);
-  }
-
-  // Supervisore attivo prima di registrare gli RPC: nessun ON senza tetto.
-  k_work_init_delayable(&_supervisorWork, supervisorTick);
-  k_work_schedule(&_supervisorWork, K_MSEC(1000));
-
   // Inizializza NTC a 25 °C e prima lettura immediata
   ntc_init(250);
   ntc_update(Config::Pins::SENSOR_TEMP);
 
   // Registra le callback RPC verso Python SUBITO, PRIMA degli init periferici
-  // più lenti/rischiosi (ultrasuoni UART su Serial2, OLED I2C). Se uno di
+  // più lenti/rischiosi (ultrasuoni UART su Serial1, OLED I2C). Se uno di
   // questi si bloccasse o andasse in fault, il contratto del bridge è già
   // soddisfatto e gli RPC restano disponibili. A questo punto sensori (NTC,
   // ADC, float) e RTC hanno già stato valido; ultrasonic_getDistance()
   // ritorna -1.0 finché non inizializzato (→ Python fa fallback al galleggiante).
   Bridge.provide_safe("get_sensor_data", get_sensor_data);
+  Bridge.provide_safe("cut_ack", cutAck);
   Bridge.provide_safe("ph_down_on", phDownOn);
   Bridge.provide_safe("ph_down_off", phDownOff);
   Bridge.provide_safe("nutrients_on", nutrientsOn);
@@ -478,7 +494,6 @@ void setup()
   Bridge.provide_safe("oled_set_state", oledShowState);
   Bridge.provide_safe("oled_msg1", oledShowMsg1);
   Bridge.provide_safe("oled_msg2", oledShowMsg2);
-  Bridge.provide_safe("oled_clear_msg", oledClearMsg);
   Bridge.provide_safe("oled_push_sensors", oledPushSensors);
   Bridge.provide_safe("rtc_get_datetime", rtc_get_datetime);
   Bridge.provide_safe("rtc_set_datetime", rtc_set_datetime);
@@ -549,9 +564,11 @@ void loop()
   static uint32_t _rtcSyncMs = 0;
   if (millis() - _rtcSyncMs >= 1000)
   {
-    DS1302_Time t = ds1302_read();
     if (lcdReady)
+    {
+      DS1302_Time t = ds1302_read();
       oled_set_rtc_time(t.hour, t.minute, t.second);
+    }
     _rtcSyncMs = millis();
   }
 

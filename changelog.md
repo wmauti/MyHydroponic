@@ -1,5 +1,30 @@
 # Changelog
 
+## [Non rilasciato] — 2026-12-27 — Correzioni dopo l'audit
+
+- **Risposte perse dal bridge**: una pompa accesa la cui risposta va in timeout restava "spenta" per il Python: ml non contati e dose rifatta. Ora è creduta accesa finché l'MCU non conferma lo spegnimento.
+- **Irrigazione ripetuta dopo un riavvio** nella stessa ora: `irrigated_today` si ricostruisce dal registro.
+- **Dose manuale** sullo stesso percorso di quella automatica (bottiglia, tetto orario, MIXING). Con l'intervallo lungo il ricircolo si ferma comunque prima della lettura finale.
+- **Rabbocco dalla scheda della bottiglia**: la composizione nuova non arrivava al server. Un solo comando, `/api/liquids/refill/{id}`; tolti `/api/refill`, `/api/tank_irrigated` e `/api/liquids/pump_test`.
+- **Orario senza ore**: salvarlo vuoto lasciava le ore di prima.
+- **File di configurazione illeggibili** messi da parte (`.rotto-<data>`) e segnalati in UI, prima venivano persi al primo salvataggio.
+- **Comandi solo dalla pagina dell'impianto** (`python/command_guard.py`).
+- **Database fermo all'avvio**: l'impianto non irrigava e il watchdog riavviava la board, scambiandolo per un bridge muto. Ora irriga, avvisa e riaggancia il database da solo.
+- **Letture impossibili di pH o EC** (es. sonda a 0 V): si leggevano pH 15,45 ed EC 0 e partivano acido e nutrienti. Ora la dose è sospesa e arriva un avviso, in pagina e su Telegram.
+- **Calibrazione pompa** dopo un test fermato da STOP ALL: rifiutata, prima falsava la portata di tutte le dosi seguenti.
+- **Salvataggio della scheda bottiglia**: manda solo i campi cambiati, prima riportava indietro il livello.
+- **Consumi giornalieri** datati al giorno dopo sul database vero.
+- **`deploy.sh`**: il codice arriva sulla board prima dello stop; stop, scambio e riavvio finiscono anche se cade la connessione; file nuovi non aggiunti a git rifiutati.
+- **Galleggiante**: `FLOAT_CLOSED_IS_OK` nello sketch, per leggere un cavo staccato come livello basso. Resta 0 finché non si gira il contatto sull'impianto.
+- **Avvio del firmware**: pompe spente e supervisore attivo prima di aspettare il bridge, che non ha timeout.
+- **Taglio di sicurezza dell'MCU**: ripetuto finché Python non lo conferma (`cut_ack`), prima si perdeva con la risposta. Sketch e Python vanno caricati insieme, come fa `deploy.sh`.
+- **Orologio**: l'app seguiva l'RTC, avanti di 2 minuti, anche con la rete. Ora lo corregge oltre i 30 secondi di scarto.
+- **Tentativi di dose**: con la bottiglia dei nutrienti vuota si esaurivano a vuoto e bloccavano anche l'acido. Contano solo le dosi vere; tolto il messaggio "Irrigazione FORZATA", che era sempre un'irrigazione programmata.
+- **Database fermo ad app avviata**: il watchdog della board lo riavvia e avvisa.
+- **Letture**: pH ed EC sono la media di 16 campioni; temperatura più precisa (prima fino a 0,6 °C di errore); ora dell'RTC riletta se scatta il minuto.
+- **Leggibilità**: testi e pulsanti della pagina a contrasto WCAG AA (4,5) in chiaro e in scuro.
+- **Tabella dosaggi**: una riga senza pH non la blocca più. **Test pompa** dalla scheda bottiglia: STOP ALL lo annulla anche a schermo.
+
 ## [0.8.2] — 2026-05-31 — Stati FSM disallineati nella UI
 
 ### Header / barra pompe / pannello dosing mostravano stati diversi (bug)

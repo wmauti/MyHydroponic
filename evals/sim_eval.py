@@ -15,16 +15,22 @@ Modalità:
   python3 evals/sim_eval.py --fast   # ~5s, statico: py_compile, node --check,
                                      # contratto provide_safe ↔ bridge.call,
                                      # margine interval vs failsafe MCU
-  python3 evals/sim_eval.py          # --fast + 5 scenari SIM (~10 min; con --winter
+  python3 evals/sim_eval.py          # --fast + 10 scenari SIM (~15 min; con --winter
                                      # solo D ed E, ~5 min):
                                      #  A dosaggio: entra in banda, no overshoot
                                      #  B refill:   REFILLING → IDLE, valvola chiusa
                                      #  C guasto:   refill timeout → ERROR (valvola
                                      #              CHIUSA) → auto-recovery → IDLE
-
                                      #  D inverno: acqua chiusa e livello basso,
                                      #              irriga e dosa a impulsi lo stesso
                                      #  E inverno: livello basso troppo a lungo → ERROR
+                                     #  F bridge: risposte perse su ON e OFF
+                                     #  G riavvio nell'ora già irrigata, dose
+                                     #              manuale, STOP ALL
+                                     #  H comandi, file rovinati, rabbocco, orario
+                                     #  I database fermo, sonda staccata, test
+                                     #              pompa interrotto
+                                     #  J nutrienti vuoti, il pH si corregge
 
 Gli scenari girano su una COPIA temporanea del working tree con config/
 pre-seminata (timing accelerati): il config e i dati di sviluppo non vengono
@@ -99,6 +105,11 @@ def fast_checks():
     for p in PY.glob("*.py"):
         called |= set(re.findall(r'bridge\.call\(\s*"([^"]+)"',
                                  p.read_text(errors="replace"), re.IGNORECASE))
+    # le RPC degli attuatori stanno nella tabella _PUMP_RPC di main.py
+    table = re.search(r"^_PUMP_RPC = \{(.*?)^\}", (PY / "main.py").read_text(), re.S | re.M)
+    pumps = re.findall(r'\("(\w+)", "(\w+)"\)', table.group(1)) if table else []
+    check(len(pumps) == 5, "tabella _PUMP_RPC letta (5 attuatori)", f"{len(pumps)}")
+    called |= {n for pair in pumps for n in pair}
     missing = sorted(called - provided)
     check(not missing, "contratto MCU: bridge.call ⊆ provide_safe",
           f"mancanti nello sketch: {missing}" if missing else f"{len(called)} RPC verificate")
@@ -124,8 +135,11 @@ def fast_checks():
 # Runner SIM
 # ============================================================================
 
-def api(port, path, timeout=5):
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:
+def api(port, path, method="GET", timeout=15):
+    # X-Idro: senza, il server rifiuta i comandi (python/command_guard.py)
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                 headers={"X-Idro": "1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 
 
@@ -236,7 +250,7 @@ def check_legality(seq_states, label):
 # watering_hours[0]; alle 02:xx l'eval attraversa un'irrigazione (15s, legale).
 BASE_TIMINGS = {"interval": 5, "recirculation_sec": 10, "irrigation_sec": 15,
                 "drain_wait_sec": 15, "startup_settling_sec": 2}
-BASE = {"schedule": {"watering_hours": [2]}, "battery": {"enabled": False}}
+BASE = {"schedule": {"watering_hours": [2]}}
 
 
 def scenario_dosing():
@@ -363,7 +377,8 @@ def scenario_winter_pulses():
     senza aprire la valvola. La dose di nutrienti va a impulsi, scala dalla bottiglia i
     secondi di pompa veri, e STOP ALL in pausa non la fa ripartire."""
     print("\n== Scenario D: rabbocco chiuso, dose nutrienti a impulsi ==")
-    cfg = dict(BASE, schedule={"watering_hours": list(range(24))},
+    # solo l'ora corrente: con tutte, a cavallo dell'ora una seconda irrigazione sposta la dose
+    cfg = dict(BASE, schedule={"watering_hours": [time.localtime().tm_hour]},
                level_sensor={"enabled": False}, refill={"water_off": True},
                thresholds={"ph_min": 3.0, "ph_max": 9.0, "ec_min": 1.5, "ec_max": 2.0})
     cfg["timings"] = dict(BASE_TIMINGS, dosing_sec=20, nutrient_pulse_sec=8,
@@ -443,6 +458,221 @@ def scenario_winter_limit():
         sim.stop()
 
 
+def scenario_lost_reply():
+    """F — l'MCU accende la pompa dell'acido ma la risposta si perde due volte: la pompa va
+    spenta, i ml usciti vanno contati e la pausa deve partire, altrimenti l'acido riparte
+    a ogni giro. Anche l'OFF del ricircolo non confermato va ritentato. Un taglio del
+    supervisore MCU la cui risposta si perde arriva alla lettura dopo, una volta sola."""
+    print("\n== Scenario F: risposte del bridge perse ==")
+    cfg = dict(BASE, thresholds={"ph_min": 4.0, "ph_max": 4.8, "ec_min": 0.3, "ec_max": 2.0})
+    cfg["timings"] = dict(BASE_TIMINGS, dosing_sec=10, mixing_sec=9, dosing_cooldown_sec=600)
+    sim = Sim(cfg, env={"SIM_LOST_REPLY": "ph_down_on:2,stop_recirculation:2,get_sensor_data:1,cut_ack:1",
+                        "SIM_CUTOFF_MASK": "0x10", "SIM_CUTOFF_AT_SEC": "0", "PYTHONUNBUFFERED": "1"})
+    try:
+        if not check(sim.wait_ready(), "SIM avviato", ""):
+            return
+        bottle = lambda: api(sim.port, "/api/liquids")["bottles"]["ph_down"]
+        before, flow = bottle()["current_level_ml"], bottle()["pump_flow_ml_min"]
+        seen, t0 = [], time.time()
+        while time.time() - t0 < 170 and not api_try(sim.port, "/api/dosaggio/1"):
+            poll_states(sim, 1, states_seen=seen)
+        poll_states(sim, 15, states_seen=seen)
+        used = before - bottle()["current_level_ml"]
+        check(flow * 5 / 60 < used < flow * 9 / 60, "contati i secondi di pompa senza risposta",
+              f"{used:.1f} ml, attesi circa {flow * 6 / 60:.1f}")
+        cycles = api(sim.port, "/api/dosaggio/1")
+        check(len(cycles) == 1 and cycles[0].get("ml"), "un solo ciclo nel registro, con i ml",
+              f"{cycles}")
+        check([s for s, _ in seen].count("DOSING") <= 1, "nessuna seconda dose nella pausa",
+              "→".join(s for s, _ in seen))
+        st = api(sim.port, "/api/system_status")
+        check(st["state"] == "IDLE" and not any(st["pumps"].values()),
+              "alla fine IDLE con pompe spente", f"{st['state']} {st['pumps']}")
+        cuts = sim.tail(10**6).count("[MCU] supervisore")
+        check(cuts == 1, "taglio dell'MCU con la risposta persa: gestito una volta", f"{cuts}")
+    finally:
+        sim.stop()
+
+
+def scenario_manual_restart():
+    """G — riavvio nell'ora già irrigata: non si irriga di nuovo. Poi la dose manuale segue
+    la strada di quella automatica, e STOP ALL conta solo quello che è uscito."""
+    print("\n== Scenario G: riavvio nella stessa ora, dose manuale ==")
+    now = time.time()
+    cfg = dict(BASE, schedule={"watering_hours": [time.localtime(now - 20).tm_hour]},
+               timezone=os.environ.get("TZ") or "Europe/Rome",
+               thresholds={"ph_min": 3.0, "ph_max": 9.0, "ec_min": 0.1, "ec_max": 5.0})
+    cfg["timings"] = dict(BASE_TIMINGS, interval=30, mixing_sec=12, manual_dose_cooldown=1)
+    log = {"events": [[int((now - 20) * 1000), "IRRIGATING"], [int((now - 10) * 1000), "DRAINING"]]}
+    sim = Sim(cfg, files={"fsm_history.json": json.dumps(log)})
+    try:
+        if not check(sim.wait_ready(), "SIM avviato", ""):
+            return
+        seen = []
+        poll_states(sim, 15, states_seen=seen)
+        check("IRRIGATING" not in [s for s, _ in seen], "ora già irrigata prima del riavvio: "
+              "non ripete", "→".join(s for s, _ in seen))
+        wait_state(sim, {"IDLE"}, 60, seen)
+        bottle = lambda: api(sim.port, "/api/liquids")["bottles"]["nutrients"]
+        level, flow = bottle()["current_level_ml"], bottle()["pump_flow_ml_min"]
+        r = api(sim.port, "/api/manual_dose/nutrients/5")
+        seen, on, quiet, t0 = [], 0, False, time.time()
+        while time.time() - t0 < 60 and (not seen or seen[-1] != "IDLE"):
+            st = api_try(sim.port, "/api/system_status")
+            if st:
+                if not seen or seen[-1] != st["state"]:
+                    seen.append(st["state"])
+                if st["pumps"]["nutrients"]:
+                    on = time.time() - t0
+                quiet |= st["state"] == "MIXING" and st["state_elapsed_sec"] > 9 \
+                    and not st["pumps"]["recirculation"]
+            time.sleep(0.2)
+        check(r["status"] == "ok" and seen == ["DOSING", "MIXING", "IDLE"],
+              "dose manuale: DOSING→MIXING→IDLE", f"{r} {seen}")
+        check(4 < on < 6.5, "pompa accesa 5 s anche con letture ogni 30 s", f"{on:.1f} s")
+        check(quiet, "ricircolo fermo prima della lettura finale")
+        used = level - bottle()["current_level_ml"]
+        row = (api(sim.port, "/api/dosaggio/1") or [{}])[0]
+        check(abs(used - flow * 5 / 60) < flow / 60 and row.get("source") == "manual"
+              and row.get("pump") == "nutrients", "bottiglia e registro giusti", f"{used:.1f} ml {row}")
+
+        level = bottle()["current_level_ml"]
+        api(sim.port, "/api/manual_dose/nutrients/12")
+        time.sleep(3)
+        api(sim.port, "/api/command/stop_all")
+        time.sleep(1)
+        used = level - bottle()["current_level_ml"]
+        check(abs(used - flow * 3 / 60) < flow * 1.5 / 60, "STOP ALL: contati solo i 3 s usciti",
+              f"{used:.1f} ml")
+        api(sim.port, "/api/pump_test/irrigation/8", "POST")
+        time.sleep(1)
+        api(sim.port, "/api/command/stop_all")
+        api(sim.port, "/api/command/start_irrigation")
+        time.sleep(10)
+        st = api(sim.port, "/api/system_status")
+        check(st["state"] == "IRRIGATING" and st["pumps"]["irrigation"],
+              "il test annullato non spegne l'irrigazione avviata dopo", f"{st['state']}")
+        wait_state(sim, {"DRAINING"}, 20, [])
+        check(not api(sim.port, "/api/system_status")["pumps"]["irrigation"],
+              "irrigazione chiusa dalla FSM")
+    finally:
+        sim.stop()
+
+
+def scenario_api():
+    """H — comandi rifiutati a chi non è la pagina, file di configurazione rovinati messi da
+    parte e non sovrascritti, rabbocco con composizione nuova, orario svuotato."""
+    print("\n== Scenario H: comandi, file rovinati, rabbocco, orario ==")
+    bad = '{"thresholds": {"ph_min": 5.'
+    sim = Sim(BASE, files={"phdata.txt": "neutralVoltage=abc\\n", "config.json": bad})
+    try:
+        if not check(sim.wait_ready(), "SIM avviato coi file rovinati", sim.tail(5)):
+            return
+        kept = {p.name.split(".rotto")[0]: p.read_text() for p in (sim.app / "config").glob("*.rotto-*")}
+        st = api(sim.port, "/api/system_status")
+        check(kept.get("config.json") == bad and "phdata.txt" in kept
+              and "phdata.txt" in (st["alerts"]["files"] or ""), "originali conservati e avviso in UI",
+              f"{sorted(kept)}")
+
+        def code(path, method="GET", **headers):
+            req = urllib.request.Request(f"http://127.0.0.1:{sim.port}{path}", method=method,
+                                         headers=headers)
+            try:
+                return urllib.request.urlopen(req, timeout=15).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        cmd = "/api/command/start_irrigation"
+        got = [code(cmd), code("/api/pump_test/ph_down/5", "POST"),
+               code(cmd, **{"X-Idro": "1", "Origin": "http://altro.example"})]
+        check(got == [403] * 3 and not any(api(sim.port, "/api/system_status")["pumps"].values()),
+              "comandi da fuori pagina rifiutati", f"{got}")
+        got = [code("/api/command/stop_all"), code("/api/error_reset"), code("/api/system_status")]
+        check(got == [200] * 3, "STOP ALL, reset ERROR e letture sempre aperti", f"{got}")
+
+        r = api(sim.port, "/api/liquids/refill/ph_down?bottle_volume_ml=500&pure_amount=45", "POST")
+        b = api(sim.port, "/api/liquids")["bottles"]["ph_down"]
+        check(r["status"] == "ok" and b["bottle_volume_ml"] == b["current_level_ml"] == 500
+              and b["pure_amount"] == 45 and api(sim.port, "/api/refills/1")[0]["type"] == "ph_down",
+              "rabbocco con la composizione nuova", f"{b['current_level_ml']} ml")
+        r = api(sim.port, "/api/liquids/config/ph_down?pump_flow_ml_min=0&notes=ciao", "POST")["bottle"]
+        check(r["pump_flow_ml_min"] > 0 and r["notes"] == "ciao", "portata 0 ignorata, il resto salvato")
+        r = api(sim.port, "/api/pid/config?pid_enabled=false&ph_kp=2.5&max_ineffective_cycles=x", "POST")
+        check(r["config"]["ph"]["kp"] == 2.5 and r["config"]["max_ineffective_cycles"] >= 1,
+              "PID: valore salvato, valore non valido scartato")
+        api(sim.port, "/api/config/update?watering_hours=-")
+        st = api(sim.port, "/api/system_status")
+        check(st["watering_hours"] == [] and st["next_irrigation"] == "disattivata",
+              "orario svuotato", f"{st['watering_hours']}")
+    finally:
+        sim.stop()
+
+
+def scenario_empty_bottle():
+    """J — bottiglia nutrienti vuota ed EC bassa: i tentativi a vuoto non contano, quindi
+    quando il pH sale l'acido parte."""
+    print("\n== Scenario J: nutrienti vuoti, il pH si corregge lo stesso ==")
+    cfg = dict(BASE, thresholds={"ph_min": 3.0, "ph_max": 9.0, "ec_min": 1.5, "ec_max": 2.0})
+    cfg["timings"] = dict(BASE_TIMINGS, dosing_cooldown_sec=5)
+    sim = Sim(cfg, env={"PYTHONUNBUFFERED": "1"})
+    try:
+        if not check(sim.wait_ready(), "SIM avviato", ""):
+            return
+        api(sim.port, "/api/liquids/config/nutrients?current_level_ml=10", "POST")
+        blocked, t0 = 0, time.time()
+        while time.time() - t0 < 140 and blocked < 4:   # più dei 3 tentativi ammessi
+            time.sleep(1)
+            blocked = sim.tail(10**6).count("condizione non trattabile")
+        check(blocked >= 4, "nutrienti vuoti: nessuna dose", f"{blocked} rifiuti")
+        api(sim.port, "/api/config/update?ph_max=4.5")
+        seen = []
+        got = wait_state(sim, {"DOSING"}, 40, seen)
+        check(got == "DOSING", "pH alto: l'acido parte", "→".join(s for s, _ in seen))
+    finally:
+        sim.stop()
+
+
+def scenario_upstream():
+    """I — guasti a monte della FSM: con InfluxDB fermo all'avvio si irriga lo stesso e i dati
+    riprendono da soli; una lettura pH impossibile (sonda a 0 V) non fa dosare acido; un test pompa fermato da
+    STOP ALL non cambia la portata. Dei primi due la pagina avvisa."""
+    print("\n== Scenario I: database fermo, sonda staccata, test interrotto ==")
+    cfg = dict(BASE, schedule={"watering_hours": [time.localtime().tm_hour]},
+               level_sensor={"enabled": False},
+               thresholds={"ph_min": 3.0, "ph_max": 9.0, "ec_min": 0.1, "ec_max": 5.0})
+    cfg["timings"] = dict(BASE_TIMINGS, dosing_cooldown_sec=5, manual_dose_cooldown=1)
+    sim = Sim(cfg, env={"SIM_DB_DOWN_FOR_SEC": "25", "SIM_PH": "15.45"})
+    alert = lambda: str(api(sim.port, "/api/system_status")["alerts"])
+    try:
+        if not check(sim.wait_ready(), "SIM avviato", ""):
+            return
+        seen = []
+        got = wait_state(sim, {"IRRIGATING"}, 20, seen)
+        check(got == "IRRIGATING", "irriga a database fermo", f"{got}")
+        check("Database fermo" in alert() and "acido sospeso" in alert(), "la pagina avvisa di entrambi",
+              alert())
+        wait_state(sim, {"IDLE"}, 80, seen)
+        idle_at, rows = time.time(), None
+        while not rows and time.time() - idle_at < 30:
+            time.sleep(1)
+            rows = api_try(sim.port, "/get_samples/ph_value/-1h/1m")
+        check(rows and "Database" not in alert(), "tornato il database, i dati riprendono", alert())
+
+        def calibrate(stop):
+            r = api(sim.port, "/api/pump_test/nutrients/2", "POST")
+            if stop:
+                api(sim.port, "/api/command/stop_all")
+            time.sleep(3)
+            return r["status"], api(sim.port, "/api/liquids/pump_calibrate/nutrients/2/1.5", "POST")["status"]
+        got = calibrate(True), calibrate(False)
+        check(got == (("ok", "error"), ("ok", "ok")), "calibra solo un test arrivato in fondo", f"{got}")
+        # oltre il minuto di IDLE che precede ogni dose (FLOW_SETTLE_SEC)
+        poll_states(sim, 85 - (time.time() - idle_at), states_seen=seen)
+        check("DOSING" not in [s for s, _ in seen], "pH 15.45 da sonda staccata: niente acido",
+              "→".join(s for s, _ in seen))
+    finally:
+        sim.stop()
+
+
 # ============================================================================
 # Main
 # ============================================================================
@@ -461,6 +691,11 @@ def main():
                 scenario_dosing()
                 scenario_refill_ok()
                 scenario_refill_fail()
+                scenario_lost_reply()
+                scenario_manual_restart()
+                scenario_api()
+                scenario_upstream()
+                scenario_empty_bottle()
             scenario_winter_pulses()
             scenario_winter_limit()
 

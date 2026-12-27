@@ -3,7 +3,7 @@ name: MyHydroponic
 description: Instrument panel for a closed-loop hydroponic controller.
 colors:
   instrument-teal: "#00b8bb"
-  instrument-teal-light: "#008184"
+  instrument-teal-light: "#006467"
   night-water: "#0f1923"
   chart-panel: "#172331"
   input-well: "#1D2937"
@@ -17,17 +17,17 @@ colors:
   daylight-input: "#F8FAFA"
   daylight-line: "#C9D2D2"
   ink: "#2C353A"
-  ink-secondary: "#5f6b72"
+  ink-secondary: "#5a656c"
   state-ok: "#4cbb83"
-  state-ok-light: "#2c8056"
+  state-ok-light: "#246745"
   state-active: "#41b1cd"
-  state-active-light: "#007a9e"
+  state-active-light: "#006280"
   state-warn: "#e0a233"
-  state-warn-light: "#b8741a"
-  state-danger: "#e7553d"
-  state-danger-light: "#b03a2e"
-  stop-red: "#e74c3c"
-  irrigate-blue: "#3498db"
+  state-warn-light: "#825213"
+  state-danger: "#ed7c69"
+  state-danger-light: "#9d3429"
+  stop-red: "#d82c1b"
+  irrigate-blue: "#1f76b0"
   on-color: "#F4F8F8"
 typography:
   display:
@@ -86,7 +86,7 @@ components:
     height: "40px"
   button-save:
     backgroundColor: "{colors.instrument-teal}"
-    textColor: "{colors.on-color}"
+    textColor: "{colors.night-water}"
     rounded: "{rounded.md}"
   input-field:
     backgroundColor: "{colors.input-well}"
@@ -143,7 +143,7 @@ The status vocabulary. These four colors are the only ones that may mean somethi
 
 ### Tertiary
 Fixed action colors, identical in both themes.
-- **Stop Red** (`stop-red`): STOP ALL only, plus the out-of-range readout.
+- **Stop Red** (`stop-red`): STOP ALL only.
 - **Irrigate Blue** (`irrigate-blue`): the single filled start action.
 
 ### Neutral

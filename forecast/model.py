@@ -27,7 +27,7 @@ import numpy as np
 # TimesFM 3.0 emette 9 quantili fissi. La baseline usa gli stessi livelli per
 # essere confrontabile quantile a quantile, non solo sul punto.
 QUANTILE_LEVELS = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
-Q_MEDIAN, Q_LOW, Q_HIGH = 4, 0, 8
+Q_LOW, Q_HIGH = 0, 8
 
 
 class SeasonalNaive:
