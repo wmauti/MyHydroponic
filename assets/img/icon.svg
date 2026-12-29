@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs>
+<linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#303134"/><stop offset="1" stop-color="#1B1C1D"/></linearGradient>
+<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#A5EB86"/><stop offset="1" stop-color="#3FAE5E"/></linearGradient>
+<linearGradient id="h" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#6FD07A"/><stop offset="1" stop-color="#2A8650"/></linearGradient>
+<linearGradient id="h2" x1="1" y1="0" x2="0" y2="1"><stop stop-color="#6FD07A"/><stop offset="1" stop-color="#2A8650"/></linearGradient>
+<linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#64AAF6"/><stop offset="1" stop-color="#2A63C4"/></linearGradient>
+<linearGradient id="p" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#D3D0C7"/></linearGradient>
+</defs>
+<rect width="512" height="512" fill="url(#b)"/>
+<path d="M0 372C43 350 85 350 128 372S213 394 256 372S341 350 384 372S469 394 512 372V512H0Z" fill="url(#w)"/>
+<g fill="none" stroke="#F6F3EA" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+<path d="M256 318C256 370 246 400 256 468M253 384L284 414M251 412L226 440"/>
+<path d="M220 318C220 356 178 366 176 428M198 366L160 382"/>
+<path d="M292 318C292 356 334 366 336 428M314 366L352 382"/></g>
+<path d="M0 430C43 410 85 410 128 430S213 450 256 430S341 410 384 430S469 450 512 430V512H0Z" fill="#2A63C4" opacity=".55"/>
+<path d="M246 238C166 250 100 212 84 134C166 122 230 162 246 238Z" fill="url(#h)"/>
+<path d="M266 238C346 250 412 212 428 134C346 122 282 162 266 238Z" fill="url(#h2)"/>
+<path d="M256 240C186 184 186 98 256 36C326 98 326 184 256 240Z" fill="url(#g)"/>
+<path d="M256 240V110M256 176L282 148M256 204L232 178" fill="none" stroke="#24784A" stroke-width="8" stroke-linecap="round" opacity=".6"/>
+<path d="M164 262H348L332 328Q329 340 316 340H196Q183 340 180 328Z" fill="url(#p)"/>
+<path d="M164 262H348L344 280H168Z" fill="#8D8A82" opacity=".45"/>
+<rect x="142" y="226" width="228" height="44" rx="15" fill="url(#p)"/>
+</svg>

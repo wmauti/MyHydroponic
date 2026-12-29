@@ -183,7 +183,7 @@ caches: add the folder line; don't enumerate inside.
 │   ├── app.js                — entire frontend (single file): dati, grafico dei segnali, comandi, socket
 │   ├── style.css             — UI styles
 │   ├── fonts/                — Open Sans + Roboto Mono (ttf/woff2 + OFL) + fonts.css
-│   ├── img/                  — favicon, apple-touch-icon (icona Home iPhone, 180x180 opaca), nodata.svg, Arduino logo (+ .license)
+│   ├── img/                  — icon.svg (icona, sorgente dei PNG e del bot Telegram), favicon, apple-touch-icon (icona Home iPhone, 180x180 opaca), nodata.svg, Arduino logo (+ .license)
 │   ├── libs/                 — vendored JS: Chart.js 4.5.1, socket.io
 │   └── .claude-flow/         — generated: claude-flow per-dir artifacts
 │
